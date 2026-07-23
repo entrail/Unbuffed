@@ -1,0 +1,1083 @@
+local _, ns = ...
+local L = ns.L
+local format = string.format
+
+-- The buff window: one row per tracked entry of the player's class with
+-- Track / Bounce / Combat / Warn-at options; header carries the container
+-- settings (grow direction, icon size, spacing), Unlock and Preview.
+
+local window, content
+local rows = {}
+
+local ROW_HEIGHT = 26
+local COL_GROUP, COL_BOUNCE, COL_COMBAT, COL_WARN = 300, 340, 400, 525
+local COMBAT_ORDER = { "always", "combat", "nocombat" }
+local COMBAT_LABEL = {
+    always = L["Always"],
+    combat = L["In combat"],
+    nocombat = L["Out of combat"],
+}
+local GROW_ORDER = { "RIGHT", "LEFT", "UP", "DOWN" }
+local GROW_LABEL = { RIGHT = L["Right"], LEFT = L["Left"], UP = L["Up"], DOWN = L["Down"] }
+
+local RefreshWindow -- forward
+
+local function DurationHint(entry)
+    local dur = ns.ClassDB().durCache[entry.key] or entry.dur
+    if not dur or dur <= 0 then return "" end
+    if dur >= 60 then
+        return format(" |cffaaaaaa(%d min)|r", math.floor(dur / 60 + 0.5))
+    end
+    return format(" |cffaaaaaa(%d s)|r", dur)
+end
+
+local function UpdateWarnBox(box, entry, cfg)
+    if cfg.warn and cfg.warn > 0 then
+        box:SetText(tostring(cfg.warn))
+        box:SetTextColor(1, 1, 1)
+    else
+        box:SetText(tostring(ns.WarnThreshold(entry, cfg)))
+        box:SetTextColor(0.55, 0.55, 0.55) -- grey = default, not overridden
+    end
+end
+
+-- for master-checkbox mirrors: a mutex pair counts as tracked when EITHER
+-- partner is (otherwise "track all" could never show checked)
+local function EffectivelyTracked(entry)
+    if ns.GetEntryConfig(entry.key).track then return true end
+    if entry.mutex then
+        for _, list in ipairs({ ns.entries, ns.foreignEntries }) do
+            for _, e in ipairs(list) do
+                if e.mutex == entry.mutex and e.key ~= entry.key
+                    and ns.GetEntryConfig(e.key).track then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- short hover explanation for a control
+local function AddTip(widget, title, text)
+    widget:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(title)
+        if text then GameTooltip:AddLine(text, 1, 1, 1, true) end
+        GameTooltip:Show()
+    end)
+    widget:SetScript("OnLeave", function() GameTooltip:Hide() end)
+end
+
+------------------------------------------------------------------------
+-- rows
+------------------------------------------------------------------------
+
+local function CreateRow(index)
+    local row = CreateFrame("Frame", nil, content)
+    row:SetSize(565, ROW_HEIGHT)
+    -- positioned by RefreshWindow (indices shift with section headers)
+
+    row.track = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.track:SetSize(24, 24)
+    row.track:SetPoint("LEFT", 0, 0)
+    row.track:SetScript("OnClick", function(self)
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        cfg.track = self:GetChecked() and true or false
+        ns.RefreshTracker()
+        RefreshWindow() -- mutex partners must (un)grey immediately
+    end)
+    AddTip(row.track, L["Track this buff"],
+        L["Show an icon when it is missing or about to run out."])
+
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(18, 18)
+    row.icon:SetPoint("LEFT", 28, 0)
+
+    -- rank tag for pool entries (blessings): shows priority, click = prefer
+    row.prio = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.prio:SetSize(24, 18)
+    row.prio:SetPoint("LEFT", 50, 0)
+    row.prio:SetScript("OnClick", function()
+        if row.entry and row.entry.pool then
+            ns.PromotePoolEntry(row.entry.pool, row.entry.key)
+            ns.RefreshTracker()
+            RefreshWindow()
+        end
+    end)
+    row.prio:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(L["Blessing priority"])
+        GameTooltip:AddLine(L["Only as many blessings show as missing as there are paladins in your party - highest priority first. Click to make this one priority 1."], 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    row.prio:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    row.text:SetPoint("LEFT", 52, 0)
+    row.text:SetPoint("RIGHT", row, "LEFT", COL_GROUP - 6, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetWordWrap(false)
+
+    -- US-40: also watch this buff on party members (own castable buffs);
+    -- right-click opens the target-class matrix for this buff
+    row.group = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.group:SetSize(24, 24)
+    row.group:SetPoint("LEFT", COL_GROUP, 0)
+    row.group:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    row.group:SetScript("OnClick", function(self, button)
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        if button == "RightButton" then
+            self:SetChecked(cfg.group ~= false) -- undo the visual toggle
+            ns.ShowTargetClassMenu(row.entry)
+            return
+        end
+        cfg.group = self:GetChecked() and true or false
+        ns.RefreshTracker()
+    end)
+    row.group:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(L["Watch on party members"])
+        GameTooltip:AddLine(L["Right-click: choose which classes receive this buff."], 0.6, 0.9, 0.6, true)
+        GameTooltip:Show()
+    end)
+    row.group:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    row.bounce = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.bounce:SetSize(24, 24)
+    row.bounce:SetPoint("LEFT", COL_BOUNCE, 0)
+    row.bounce:SetScript("OnClick", function(self)
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        cfg.bounce = self:GetChecked() and true or false
+        ns.RefreshTracker()
+    end)
+    AddTip(row.bounce, L["Bounce"], L["Make this buff's icon jump for attention."])
+
+    row.combat = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.combat:SetSize(98, 20)
+    row.combat:SetPoint("LEFT", COL_COMBAT, 0)
+    row.combat:SetScript("OnClick", function(self)
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        local nextIdx = 1
+        for i, mode in ipairs(COMBAT_ORDER) do
+            if mode == cfg.combat then nextIdx = (i % #COMBAT_ORDER) + 1 end
+        end
+        cfg.combat = COMBAT_ORDER[nextIdx]
+        self:SetText(COMBAT_LABEL[cfg.combat])
+        ns.RefreshTracker()
+    end)
+    AddTip(row.combat, L["Check when"],
+        L["When this buff is watched. Click cycles: Always / In combat / Out of combat."])
+
+    row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+    row.warn:SetSize(38, 20)
+    row.warn:SetPoint("LEFT", COL_WARN, 0)
+    row.warn:SetAutoFocus(false)
+    row.warn:SetNumeric(true)
+    row.warn:SetMaxLetters(4)
+    local function commitWarn(self)
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        local n = tonumber(self:GetText())
+        -- empty/0/unchanged-default -> back to the automatic default
+        if n and n > 0 and n ~= ns.DefaultWarn(ns.ClassDB().durCache[row.entry.key] or row.entry.dur) then
+            cfg.warn = n
+        else
+            cfg.warn = nil
+        end
+        UpdateWarnBox(self, row.entry, cfg)
+        self:ClearFocus()
+        ns.RefreshTracker()
+    end
+    row.warn:SetScript("OnEnterPressed", commitWarn)
+    row.warn:SetScript("OnEditFocusLost", commitWarn)
+    row.warn:SetScript("OnEditFocusGained", function(self) self:SetTextColor(1, 1, 1) end)
+    AddTip(row.warn, L["Warn at (seconds)"],
+        L["Remaining time at which the countdown icon appears. Grey = automatic default from the buff's duration; type a number to override, clear to reset."])
+
+    row:EnableMouse(true)
+    row:SetScript("OnEnter", function(self)
+        local e = self.entry
+        if e then
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetSpellByID(e.key)
+            if e.minLvl and e.minLvl > 1 then
+                GameTooltip:AddLine(format(L["Learnable from level %d."], e.minLvl), 0.7, 0.7, 0.7)
+            end
+            if e.talent then
+                GameTooltip:AddLine(L["* Talent-granted: a member of this class may not have skilled it."], 1, 0.61, 0.33, true)
+            end
+            if e.foreign and IsInGroup and IsInGroup() then
+                local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[e.provider])
+                    or e.provider
+                local count = ns.partyClasses[e.provider]
+                if not count then
+                    GameTooltip:AddLine(format(L["No %s in your party - nobody can cast this on you."], cname), 0.7, 0.7, 0.7, true)
+                elseif e.minLvl and ((ns.partyClassLevel or {})[e.provider] or 0) < e.minLvl then
+                    GameTooltip:AddLine(format(L["All %s in your party are too low for this buff - nobody can cast it on you yet."], cname), 1, 0.3, 0.3, true)
+                end
+            end
+            GameTooltip:Show()
+        end
+    end)
+    row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    rows[index] = row
+    return row
+end
+
+------------------------------------------------------------------------
+-- refresh
+------------------------------------------------------------------------
+
+local headers = {}
+local function GetHeader(index)
+    local h = headers[index]
+    if not h then
+        h = CreateFrame("Frame", nil, content)
+        h:SetSize(565, ROW_HEIGHT)
+        -- US-24: thin separator above every section except the first;
+        -- sits slightly above the header frame, inside the extra section
+        -- gap, so the line gets ~5px of air beneath it
+        h.divider = h:CreateTexture(nil, "ARTWORK")
+        h.divider:SetPoint("TOPLEFT", 0, 4)
+        h.divider:SetPoint("TOPRIGHT", 0, 4)
+        h.divider:SetHeight(1)
+        h.divider:SetColorTexture(1, 1, 1, 0.18)
+        h.text = h:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        h.text:SetPoint("LEFT", 2, 0)
+        h.check = CreateFrame("CheckButton", nil, h, "UICheckButtonTemplate")
+        h.check:SetSize(20, 20)
+        h.check:SetPoint("LEFT", h.text, "RIGHT", 10, 0)
+        h.check:SetScript("OnClick", function(self)
+            if h.onCheck then h.onCheck(self:GetChecked() and true or false) end
+        end)
+        AddTip(h.check, L["Track all"], L["Tick or untick every buff in this section."])
+        h.checkLabel = h:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        h.checkLabel:SetPoint("LEFT", h.check, "RIGHT", 0, 0)
+        -- section-wide bounce master, exactly on the Bounce column
+        h.bounceAll = CreateFrame("CheckButton", nil, h, "UICheckButtonTemplate")
+        h.bounceAll:SetSize(24, 24)
+        h.bounceAll:SetPoint("LEFT", COL_BOUNCE, 0)
+        h.bounceAll:SetScript("OnClick", function(self)
+            if h.onBounceAll then h.onBounceAll(self:GetChecked() and true or false) end
+        end)
+        AddTip(h.bounceAll, L["Bounce all"],
+            L["Toggle the bounce animation for every buff in this section."])
+        -- section-wide combat-mode master, aligned with the column
+        h.combat = CreateFrame("Button", nil, h, "UIPanelButtonTemplate")
+        h.combat:SetSize(98, 20)
+        h.combat:SetPoint("LEFT", COL_COMBAT, 0)
+        h.combat:SetScript("OnClick", function()
+            if h.onCombat then h.onCombat() end
+        end)
+        AddTip(h.combat, L["Check when (whole section)"],
+            L["Shows the section's common mode, or Mixed. Click applies the next mode to every buff in this section."])
+        headers[index] = h
+    end
+    return h
+end
+
+-- slim rows for the "Dismissed for this group" section: icon, name, Restore
+local dismissRows = {}
+local function GetDismissRow(index)
+    local row = dismissRows[index]
+    if not row then
+        row = CreateFrame("Frame", nil, content)
+        row:SetSize(565, ROW_HEIGHT)
+        row.icon = row:CreateTexture(nil, "ARTWORK")
+        row.icon:SetSize(18, 18)
+        row.icon:SetPoint("LEFT", 28, 0)
+        row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        row.text:SetPoint("LEFT", 52, 0)
+        row.text:SetPoint("RIGHT", row, "LEFT", COL_COMBAT - 8, 0)
+        row.text:SetJustifyH("LEFT")
+        row.text:SetWordWrap(false)
+        row.restore = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+        row.restore:SetSize(98, 20)
+        row.restore:SetPoint("LEFT", COL_COMBAT, 0)
+        row.restore:SetText(L["Restore"])
+        row.restore:SetScript("OnClick", function()
+            if row.entryKey then
+                ns.dismissed[row.entryKey] = nil
+                RefreshWindow()
+                ns.RefreshTracker()
+            end
+        end)
+        dismissRows[index] = row
+    end
+    return row
+end
+
+-- the incoming section's master controls live on their OWN row - the
+-- header has no space next to the combat-mode button (overlap seen live)
+local fcRow
+local function GetForeignControls()
+    if fcRow then return fcRow end
+    fcRow = CreateFrame("Frame", nil, content)
+    fcRow:SetSize(565, ROW_HEIGHT)
+    local function mkCheck(x, label, tipTitle, tipText, onClick)
+        local cb = CreateFrame("CheckButton", nil, fcRow, "UICheckButtonTemplate")
+        cb:SetSize(22, 22)
+        cb:SetPoint("LEFT", x, 0)
+        cb:SetScript("OnClick", function(self) onClick(self:GetChecked() and true or false) end)
+        AddTip(cb, tipTitle, tipText)
+        local fs = fcRow:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        fs:SetPoint("LEFT", cb, "RIGHT", 0, 0)
+        fs:SetText(label)
+        return cb, fs
+    end
+    fcRow.enabled, fcRow.enabledLabel = mkCheck(8, L["enabled"],
+        L["Incoming buffs"], L["Master switch for this whole section."],
+        function(checked)
+            ns.ClassDB().foreignEnabled = checked
+            ns.RefreshTracker()
+            RefreshWindow()
+        end)
+    fcRow.trackAll, fcRow.trackAllLabel = mkCheck(130, L["track all"],
+        L["Track all"], L["Tick or untick every incoming buff at once."],
+        function(checked)
+            ns.SetTrackAll(ns.foreignEntries, checked)
+            ns.RefreshTracker()
+            RefreshWindow()
+        end)
+    fcRow.talents, fcRow.talentsLabel = mkCheck(230, L["talent buffs"],
+        L["Talent buffs"], L["Include buffs marked with an orange * - a member of that class may simply not have skilled them."],
+        function(checked)
+            ns.ClassDB().talentBuffs = checked
+            ns.RefreshTracker()
+            RefreshWindow()
+        end)
+    return fcRow
+end
+
+local function FillRow(row, entry, isForeign)
+    local cfg = ns.GetEntryConfig(entry.key)
+    row.entry = entry
+    row.icon:SetTexture(entry.icon)
+
+    -- pool rank tag (blessings): text shifts right to make room
+    if entry.pool then
+        local rank
+        for i, k in ipairs(ns.PoolOrder(entry.pool)) do
+            if k == entry.key then rank = i end
+        end
+        row.prio:SetText(tostring(rank or "?"))
+        row.prio:Show()
+    else
+        row.prio:Hide()
+    end
+    row.text:ClearAllPoints()
+    row.text:SetPoint("LEFT", entry.pool and 78 or 52, 0)
+    row.text:SetPoint("RIGHT", row, "LEFT", COL_GROUP - 6, 0)
+
+    -- Group column: only own buffs that are castable on others
+    local canGroup = (not entry.foreign) and entry.others
+    if canGroup then
+        row.group:SetChecked(cfg.group ~= false) -- nil = default ON
+        row.group:Show()
+    else
+        row.group:Hide()
+    end
+
+    -- mutex partner tracked (Dampen vs Amplify) -> this row is locked out
+    local mutexBlocked = false
+    if entry.mutex and not cfg.track then
+        local function scan(list)
+            for _, e in ipairs(list) do
+                if e.mutex == entry.mutex and e.key ~= entry.key
+                    and ns.GetEntryConfig(e.key).track then
+                    mutexBlocked = true
+                end
+            end
+        end
+        scan(ns.entries)
+        scan(ns.foreignEntries)
+    end
+    -- muted talent buff (talents master off): visibly dimmed, config kept
+    local talentMuted = isForeign and entry.talent and not ns.TalentBuffsEnabled()
+    row.track:SetEnabled(not mutexBlocked)
+    row.track:SetAlpha((mutexBlocked or talentMuted) and 0.35 or 1)
+    row.text:SetAlpha(mutexBlocked and 0.5 or talentMuted and 0.45 or 1)
+    row.icon:SetAlpha(talentMuted and 0.4 or 1)
+
+    -- compact orange * = talent-granted (explained in the row tooltip);
+    -- a text tag proved too wide and collided with the Grp column
+    local marker = entry.talent and "|cffff9b55*|r" or ""
+    local text = entry.primaryName .. marker .. DurationHint(entry)
+    if isForeign then
+        local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry.provider]
+        local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
+            or entry.provider
+        text = format("|c%s%s|r %s", cc and cc.colorStr or "ffaaaaaa", cname, text)
+    end
+    row.text:SetText(text)
+    row.track:SetChecked(cfg.track)
+    row.bounce:SetChecked(cfg.bounce)
+    row.combat:SetText(COMBAT_LABEL[cfg.combat] or COMBAT_LABEL.always)
+    UpdateWarnBox(row.warn, entry, cfg)
+    -- toggles without a duration can never "expire" - grey the field out
+    local hasDur = (ns.ClassDB().durCache[entry.key] or entry.dur) > 0
+    row.warn:SetEnabled(hasDur)
+    row.warn:SetAlpha(hasDur and 1 or 0.3)
+    row:Show()
+end
+
+RefreshWindow = function()
+    ns.BuildEntries()
+    ns.BuildForeignEntries()
+
+    -- flat item list: section headers + entry rows
+    local items = {}
+    local foreignOn = ns.ForeignEnabled()
+    if foreignOn then
+        local dismissed = {}
+        for _, e in ipairs(ns.foreignEntries) do
+            if ns.dismissed[e.key] then dismissed[#dismissed + 1] = e end
+        end
+        if #dismissed > 0 then
+            items[#items + 1] = { header = L["Dismissed for this group"] }
+            for _, e in ipairs(dismissed) do items[#items + 1] = { dismissedEntry = e } end
+        end
+    end
+    if #ns.entries > 0 then
+        items[#items + 1] = { header = L["My buffs"], trackAll = true, sectionEntries = ns.entries }
+        for _, e in ipairs(ns.entries) do items[#items + 1] = { entry = e } end
+    end
+    if #ns.foreignEntries > 0 then
+        -- disabled -> the section collapses to header + controls row (the
+        -- "enabled" checkbox there is the re-enable point)
+        items[#items + 1] = {
+            header = L["Buffs from others (on me)"],
+            sectionEntries = foreignOn and ns.foreignEntries or nil,
+        }
+        items[#items + 1] = { foreignControls = true }
+        if foreignOn then
+            for _, e in ipairs(ns.foreignEntries) do items[#items + 1] = { entry = e, foreign = true } end
+        end
+    end
+
+    local rowIdx, headIdx, dIdx, listed = 0, 0, 0, {}
+    local placedFC = false
+    local yOff = 0
+    for i, item in ipairs(items) do
+        if item.header and i > 1 then yOff = yOff + 5 end -- section gap
+        local y = -yOff
+        yOff = yOff + ROW_HEIGHT
+        if item.dismissedEntry then
+            dIdx = dIdx + 1
+            local row = GetDismissRow(dIdx)
+            local entry = item.dismissedEntry
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 0, y)
+            row.entryKey = entry.key
+            row.icon:SetTexture(entry.icon)
+            local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry.provider]
+            local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
+                or entry.provider
+            row.text:SetText(format("|c%s%s|r %s", cc and cc.colorStr or "ffaaaaaa", cname, entry.primaryName))
+            row:Show()
+        elseif item.foreignControls then
+            local fc = GetForeignControls()
+            fc:ClearAllPoints()
+            fc:SetPoint("TOPLEFT", 0, y)
+            local on = ns.ForeignEnabled()
+            fc.enabled:SetChecked(on)
+            if on then
+                local all = #ns.foreignEntries > 0
+                for _, e in ipairs(ns.foreignEntries) do
+                    if not EffectivelyTracked(e) then all = false end
+                end
+                fc.trackAll:SetChecked(all)
+                fc.talents:SetChecked(ns.TalentBuffsEnabled())
+                fc.trackAll:Show()
+                fc.trackAllLabel:Show()
+                fc.talents:Show()
+                fc.talentsLabel:Show()
+            else
+                fc.trackAll:Hide()
+                fc.trackAllLabel:Hide()
+                fc.talents:Hide()
+                fc.talentsLabel:Hide()
+            end
+            fc:Show()
+            placedFC = true
+        elseif item.header then
+            headIdx = headIdx + 1
+            local h = GetHeader(headIdx)
+            h:ClearAllPoints()
+            h:SetPoint("TOPLEFT", 0, y)
+            if i > 1 then h.divider:Show() else h.divider:Hide() end
+            h.text:SetText(item.header)
+            if item.trackAll then
+                -- track-all over OWN buffs only
+                local all = #ns.entries > 0
+                for _, e in ipairs(ns.entries) do
+                    if not EffectivelyTracked(e) then all = false end
+                end
+                h.check:SetChecked(all)
+                h.checkLabel:SetText(L["track all"])
+                h.onCheck = function(checked)
+                    ns.SetTrackAll(ns.entries, checked)
+                    ns.RefreshTracker()
+                    RefreshWindow()
+                end
+                h.check:Show()
+                h.checkLabel:Show()
+            else
+                h.onCheck = nil
+                h.check:Hide()
+                h.checkLabel:Hide()
+            end
+            if item.sectionEntries then
+                -- bounce master mirrors the section's bounce column
+                local allB = #item.sectionEntries > 0
+                for _, e in ipairs(item.sectionEntries) do
+                    if not ns.GetEntryConfig(e.key).bounce then allB = false end
+                end
+                h.bounceAll:SetChecked(allB)
+                h.onBounceAll = function(checked)
+                    for _, e in ipairs(item.sectionEntries) do
+                        ns.GetEntryConfig(e.key).bounce = checked
+                    end
+                    ns.RefreshTracker()
+                    RefreshWindow()
+                end
+                h.bounceAll:Show()
+                -- combat-mode master: shows the section's common mode (or
+                -- "Mixed"); clicking cycles and applies to every row
+                local uniform, mixed
+                for _, e in ipairs(item.sectionEntries) do
+                    local v = ns.GetEntryConfig(e.key).combat or "always"
+                    if uniform == nil then
+                        uniform = v
+                    elseif uniform ~= v then
+                        mixed = true
+                    end
+                end
+                h.combat:SetText(mixed and L["Mixed"] or (COMBAT_LABEL[uniform] or COMBAT_LABEL.always))
+                h.onCombat = function()
+                    local nextMode = "always"
+                    if not mixed and uniform then
+                        for i, m in ipairs(COMBAT_ORDER) do
+                            if m == uniform then nextMode = COMBAT_ORDER[(i % #COMBAT_ORDER) + 1] end
+                        end
+                    end
+                    for _, e in ipairs(item.sectionEntries) do
+                        ns.GetEntryConfig(e.key).combat = nextMode
+                    end
+                    ns.RefreshTracker()
+                    RefreshWindow()
+                end
+                h.combat:Show()
+            else
+                h.onCombat = nil
+                h.combat:Hide()
+                h.onBounceAll = nil
+                h.bounceAll:Hide()
+            end
+            h:Show()
+        else
+            rowIdx = rowIdx + 1
+            local row = rows[rowIdx] or CreateRow(rowIdx)
+            row:ClearAllPoints()
+            row:SetPoint("TOPLEFT", 0, y)
+            FillRow(row, item.entry, item.foreign)
+            listed[#listed + 1] = item.entry
+        end
+    end
+    for i = rowIdx + 1, #rows do
+        rows[i].entry = nil
+        rows[i]:Hide()
+    end
+    for i = headIdx + 1, #headers do headers[i]:Hide() end
+    for i = dIdx + 1, #dismissRows do
+        dismissRows[i].entryKey = nil
+        dismissRows[i]:Hide()
+    end
+    if fcRow and not placedFC then fcRow:Hide() end
+    content:SetHeight(math.max(1, yOff))
+
+    if window.empty then
+        if #items == 0 then window.empty:Show() else window.empty:Hide() end
+    end
+
+    -- master checkboxes mirror their column across everything listed
+    window.listedEntries = listed
+end
+
+------------------------------------------------------------------------
+-- window construction
+------------------------------------------------------------------------
+
+local function NumericBox(parent, labelText, width)
+    local label = parent:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    label:SetText(labelText)
+    local box = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
+    box:SetSize(width or 38, 20)
+    box:SetAutoFocus(false)
+    box:SetNumeric(true)
+    box:SetMaxLetters(3)
+    box.label = label
+    return box
+end
+
+local function BuildWindow()
+    window = CreateFrame("Frame", "UnbuffedFrame", UIParent, "BasicFrameTemplateWithInset")
+    window:SetSize(625, 662)
+    window:SetPoint("CENTER")
+    window:SetMovable(true)
+    window:EnableMouse(true)
+    window:RegisterForDrag("LeftButton")
+    window:SetScript("OnDragStart", window.StartMoving)
+    window:SetScript("OnDragStop", window.StopMovingOrSizing)
+    window:SetFrameStrata("HIGH")
+    window:SetToplevel(true)
+    tinsert(UISpecialFrames, "UnbuffedFrame") -- close with Esc
+
+    local title = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    title:SetPoint("TOP", 0, -5)
+    title:SetText("Unbuffed")
+
+    -- container settings ------------------------------------------------
+    local growLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    growLabel:SetPoint("TOPLEFT", 14, -36)
+    growLabel:SetText(L["Grow:"])
+
+    local drop = CreateFrame("Frame", "UnbuffedGrowDrop", window, "UIDropDownMenuTemplate")
+    drop:SetPoint("LEFT", growLabel, "RIGHT", -8, -2)
+    UIDropDownMenu_SetWidth(drop, 70)
+    UIDropDownMenu_Initialize(drop, function()
+        local info = UIDropDownMenu_CreateInfo()
+        for _, dir in ipairs(GROW_ORDER) do
+            info.text = GROW_LABEL[dir]
+            info.value = dir
+            info.checked = (ns.db.container.grow == dir)
+            info.func = function(button)
+                ns.db.container.grow = button.value
+                UIDropDownMenu_SetSelectedValue(drop, button.value)
+                UIDropDownMenu_SetText(drop, GROW_LABEL[button.value])
+                ns.ApplyContainerSettings()
+                ns.RefreshTracker()
+            end
+            UIDropDownMenu_AddButton(info)
+        end
+    end)
+    UIDropDownMenu_SetSelectedValue(drop, ns.db.container.grow)
+    UIDropDownMenu_SetText(drop, GROW_LABEL[ns.db.container.grow])
+
+    local sizeBox = NumericBox(window, L["Icon size:"])
+    sizeBox.label:SetPoint("LEFT", growLabel, "RIGHT", 172, 0)
+    sizeBox:SetPoint("LEFT", sizeBox.label, "RIGHT", 8, 0)
+    local spaceBox = NumericBox(window, L["Spacing:"])
+    spaceBox.label:SetPoint("LEFT", sizeBox, "RIGHT", 14, 0)
+    spaceBox:SetPoint("LEFT", spaceBox.label, "RIGHT", 8, 0)
+
+    -- apply while typing (no save button exists, live is the only truth);
+    -- the text is NOT rewritten here or typing "4" on the way to "40"
+    -- would be clamped mid-keystroke
+    local function applyContainerLive()
+        local size = tonumber(sizeBox:GetText())
+        local spacing = tonumber(spaceBox:GetText())
+        if size then ns.db.container.size = math.max(16, math.min(80, size)) end
+        if spacing then ns.db.container.spacing = math.max(0, math.min(30, spacing)) end
+        ns.ApplyContainerSettings()
+        ns.RefreshTracker()
+    end
+    local function commitContainer()
+        applyContainerLive()
+        sizeBox:SetText(tostring(ns.db.container.size))
+        spaceBox:SetText(tostring(ns.db.container.spacing))
+        sizeBox:ClearFocus(); spaceBox:ClearFocus()
+    end
+    for _, box in ipairs({ sizeBox, spaceBox }) do
+        box:SetScript("OnTextChanged", function(_, userInput)
+            if userInput then applyContainerLive() end
+        end)
+        box:SetScript("OnEnterPressed", commitContainer)
+        box:SetScript("OnEditFocusLost", commitContainer)
+    end
+    window.sizeBox, window.spaceBox = sizeBox, spaceBox
+
+    -- dividers framing the container-settings row and positioning block
+    local sepGrow = window:CreateTexture(nil, "ARTWORK")
+    sepGrow:SetPoint("TOPLEFT", 12, -30)
+    sepGrow:SetPoint("TOPRIGHT", -12, -30)
+    sepGrow:SetHeight(1)
+    sepGrow:SetColorTexture(1, 1, 1, 0.18)
+
+    local sepPos = window:CreateTexture(nil, "ARTWORK")
+    sepPos:SetPoint("TOPLEFT", 12, -56)
+    sepPos:SetPoint("TOPRIGHT", -12, -56)
+    sepPos:SetHeight(1)
+    sepPos:SetColorTexture(1, 1, 1, 0.18)
+
+    -- positioning block: shared Unlock in the headline row, then per bar
+    -- set a subheadline row followed by its checkbox row (raid later)
+    local posLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    posLabel:SetPoint("TOPLEFT", 14, -66)
+    posLabel:SetText(L["Positioning:"])
+
+    local unlock = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    unlock:SetSize(24, 24)
+    unlock:SetPoint("LEFT", posLabel, "RIGHT", 10, 0)
+    unlock:SetScript("OnClick", function(self)
+        ns.SetUnlocked(self:GetChecked())
+    end)
+    local unlockLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    unlockLabel:SetPoint("LEFT", unlock, "RIGHT", 2, 0)
+    unlockLabel:SetText(L["Unlock (drag)"])
+    window.unlock = unlock
+    AddTip(unlock, L["Unlock"], L["Show drag handles to move the buff bars on screen."])
+
+    -- "Player bar:" control group (own + incoming buffs container)
+    local pbLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    pbLabel:SetPoint("TOPLEFT", 30, -88)
+    pbLabel:SetText(L["Player bar:"])
+
+    local preview = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    preview:SetSize(24, 24)
+    preview:SetPoint("TOPLEFT", 34, -100)
+    preview:SetScript("OnClick", function(self)
+        ns.testMode = self:GetChecked() and true or false
+        ns.RefreshTracker()
+    end)
+    local previewLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    previewLabel:SetPoint("LEFT", preview, "RIGHT", 2, 0)
+    previewLabel:SetText(L["Preview"])
+    window.preview = preview
+    AddTip(preview, L["Preview (player bar)"], L["Show placeholder icons for all tracked buffs, for positioning and styling."])
+
+    -- US-34 slice: anchor the icon container above the player frame
+    local attach = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    attach:SetSize(24, 24)
+    attach:SetPoint("TOPLEFT", 190, -100)
+    attach:SetScript("OnClick", function(self)
+        if self:GetChecked() then
+            -- (re)ticking starts from the default relation to the frame;
+            -- drag while unlocked to adjust from there
+            ns.db.container.attach = "player"
+            ns.db.container.attachX = ns.ATTACH_DEFAULT_X
+            ns.db.container.attachY = ns.ATTACH_DEFAULT_Y
+        else
+            -- unticking keeps the icons exactly where they are; false (not
+            -- nil!) so CopyDefaults can't re-enable the default on reload
+            ns.CaptureContainerPosition()
+            ns.db.container.attach = false
+        end
+        ns.ApplyContainerSettings()
+        ns.RefreshTracker()
+    end)
+    local attachLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    attachLabel:SetPoint("LEFT", attach, "RIGHT", 2, 0)
+    attachLabel:SetText(L["Attach to frame"])
+    window.attach = attach
+    AddTip(attach, L["Attach to player frame"], L["Stick the bar above your player frame; it follows the frame. Drag while unlocked to adjust the offset. Re-ticking resets to the default spot."])
+
+    -- "Party bars:" control group (US-40), same order as the player bar:
+    -- Preview, Attach, then the party-only extras
+    local gbLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    gbLabel:SetPoint("TOPLEFT", 30, -128)
+    gbLabel:SetText(L["Party bars:"])
+
+    local gbPreview = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    gbPreview:SetSize(24, 24)
+    gbPreview:SetPoint("TOPLEFT", 34, -140)
+    gbPreview:SetScript("OnClick", function(self)
+        ns.testModeGroup = self:GetChecked() and true or false
+        ns.RefreshTracker()
+    end)
+    local gbPreviewLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    gbPreviewLabel:SetPoint("LEFT", gbPreview, "RIGHT", 2, 0)
+    gbPreviewLabel:SetText(L["Preview"])
+    window.gbPreview = gbPreview
+    AddTip(gbPreview, L["Preview (party bars)"], L["Show four dummy member bars for positioning without a group."])
+
+    local gbAttach = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    gbAttach:SetSize(24, 24)
+    gbAttach:SetPoint("TOPLEFT", 190, -140)
+    gbAttach:SetScript("OnClick", function(self)
+        local g = ns.db.groupBars
+        if self:GetChecked() then
+            g.attach = true
+            g.attachX = ns.GROUPBAR_DEFAULT_X -- ticking resets to default relation
+            g.attachY = ns.GROUPBAR_DEFAULT_Y
+        else
+            ns.CaptureGroupBarPositions() -- unticking keeps them in place
+            g.attach = false
+        end
+        ns.ApplyGroupBarPositions()
+        ns.RefreshTracker()
+    end)
+    local gbAttachLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    gbAttachLabel:SetPoint("LEFT", gbAttach, "RIGHT", 2, 0)
+    gbAttachLabel:SetText(L["Attach to frames"])
+    window.gbAttach = gbAttach
+    AddTip(gbAttach, L["Attach to party frames"], L["Stick each bar to its party member frame with one shared offset - dragging any bar moves all of them."])
+
+    -- free-mode link: dragging one bar moves the whole set together
+    local gbLinked = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    gbLinked:SetSize(24, 24)
+    gbLinked:SetPoint("LEFT", gbAttachLabel, "RIGHT", 4, 0)
+    gbLinked:SetScript("OnClick", function(self)
+        ns.db.groupBars.linked = self:GetChecked() and true or false
+    end)
+    local gbLinkedLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    gbLinkedLabel:SetPoint("LEFT", gbLinked, "RIGHT", 2, 0)
+    gbLinkedLabel:SetText(L["Move together"])
+    window.gbLinked = gbLinked
+    AddTip(gbLinked, L["Move together"], L["In free mode, dragging one bar moves the whole set by the same distance."])
+
+    -- fake party frames as positioning targets while solo
+    local gbDummy = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    gbDummy:SetSize(24, 24)
+    gbDummy:SetPoint("LEFT", gbLinkedLabel, "RIGHT", 4, 0)
+    gbDummy:SetScript("OnClick", function(self)
+        ns.SetDummyPartyFrames(self:GetChecked())
+    end)
+    local gbDummyLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    gbDummyLabel:SetPoint("LEFT", gbDummy, "RIGHT", 2, 0)
+    gbDummyLabel:SetText(L["Dummies"])
+    window.gbDummy = gbDummy
+    AddTip(gbDummy, L["Dummy frames"], L["Show fake party frames as positioning targets. They copy your real party-frame layout once it has been seen (grouped or Edit Mode open)."])
+
+
+    -- rebuff request template (US-23), framed by separators ---------------
+    local sepTop = window:CreateTexture(nil, "ARTWORK")
+    sepTop:SetPoint("TOPLEFT", 12, -170)
+    sepTop:SetPoint("TOPRIGHT", -12, -170)
+    sepTop:SetHeight(1)
+    sepTop:SetColorTexture(1, 1, 1, 0.18)
+
+    local askLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    askLabel:SetPoint("TOPLEFT", 14, -178)
+    askLabel:SetText(L["Ask message:"])
+
+    local askBox = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+    askBox:SetHeight(20)
+    askBox:SetPoint("TOPLEFT", 18, -200)
+    askBox:SetPoint("TOPRIGHT", -14, -200)
+    askBox:SetAutoFocus(false)
+    askBox:SetMaxLetters(200)
+
+    local sepBottom = window:CreateTexture(nil, "ARTWORK")
+    sepBottom:SetPoint("TOPLEFT", 12, -226)
+    sepBottom:SetPoint("TOPRIGHT", -12, -226)
+    sepBottom:SetHeight(1)
+    sepBottom:SetColorTexture(1, 1, 1, 0.18)
+    local function commitAsk()
+        local text = (askBox:GetText() or ""):match("^%s*(.-)%s*$")
+        if text == "" then text = ns.DEFAULT_ASK end
+        ns.db.askMessage = text
+        askBox:SetText(text)
+        askBox:ClearFocus()
+    end
+    askBox:SetScript("OnEnterPressed", commitAsk)
+    askBox:SetScript("OnEditFocusLost", commitAsk)
+    local function askTip(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(L["Rebuff request"])
+        GameTooltip:AddLine(L["Sent to party chat when you click an incoming-buff icon."], 1, 1, 1, true)
+        GameTooltip:AddLine("{buff} - " .. L["the missing buff's name"], 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("{player} - " .. L["a provider who has not buffed you yet"], 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("{class} - " .. L["the providing class"], 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end
+    askBox:SetScript("OnEnter", askTip)
+    askBox:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    window.askBox = askBox
+
+    -- one insert-button per tag, in the label row: inserts at the cursor,
+    -- auto-prepending a space unless the char before the cursor is one
+    local function InsertTag(tag)
+        local pos = askBox:GetCursorPosition() or 0
+        local text = askBox:GetText() or ""
+        local prev = pos > 0 and text:sub(pos, pos) or ""
+        if prev ~= "" and prev ~= " " then tag = " " .. tag end
+        askBox:Insert(tag)
+        ns.db.askMessage = askBox:GetText()
+        askBox:SetFocus()
+    end
+    local anchor = askLabel
+    for _, tag in ipairs({ "{buff}", "{player}", "{class}" }) do
+        local btn = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+        btn:SetSize(tag == "{player}" and 62 or 54, 20)
+        btn:SetPoint("LEFT", anchor, "RIGHT", tag == "{buff}" and 12 or 4, 0)
+        btn:SetText(tag)
+        btn:SetScript("OnClick", function() InsertTag(tag) end)
+        anchor = btn
+    end
+
+    -- restore the stock message after accidental edits
+    local resetAsk = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    resetAsk:SetSize(64, 20)
+    resetAsk:SetPoint("LEFT", anchor, "RIGHT", 10, 0)
+    resetAsk:SetText(L["Default"])
+    resetAsk:SetScript("OnClick", function()
+        ns.db.askMessage = ns.DEFAULT_ASK
+        askBox:SetText(ns.DEFAULT_ASK)
+        askBox:ClearFocus()
+    end)
+
+    -- column headers: PURE labels - the track/bounce masters live on the
+    -- section headers instead (a global master floating between sections
+    -- read as ambiguous, and its checkbox misaligned with the column)
+    local hdrTrack = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrTrack:SetPoint("TOPLEFT", 16, -238)
+    hdrTrack:SetText(L["Track"])
+
+    local hdrBuff = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrBuff:SetPoint("TOPLEFT", 66, -238)
+    hdrBuff:SetText(L["Buff"])
+
+    local hdrBounce = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrBounce:SetPoint("TOPLEFT", COL_BOUNCE + 8, -238)
+    hdrBounce:SetText(L["Bounce"])
+
+    local hdrGroup = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrGroup:SetPoint("TOPLEFT", COL_GROUP + 12, -238)
+    hdrGroup:SetText(L["Grp"])
+
+    local hdrCombat = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -238)
+    hdrCombat:SetText(L["Check when"])
+
+    local hdrWarn = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -238)
+    hdrWarn:SetText(L["Warn at (s)"])
+
+    -- list ----------------------------------------------------------------
+    local scroll = CreateFrame("ScrollFrame", "UnbuffedScroll", window, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 10, -254)
+    scroll:SetPoint("BOTTOMRIGHT", -30, 12)
+
+    content = CreateFrame("Frame", nil, scroll)
+    content:SetSize(565, 1)
+    scroll:SetScrollChild(content)
+
+    window.empty = window:CreateFontString(nil, "ARTWORK", "GameFontDisable")
+    window.empty:SetPoint("TOP", 0, -160)
+    window.empty:SetText(L["No trackable buffs for your class."])
+    window.empty:Hide()
+
+    window:SetScript("OnShow", function()
+        -- Safecall: OnShow errors don't propagate to the caller, they just
+        -- silently abort - surface them in chat instead
+        ns.Safecall(function()
+            sizeBox:SetText(tostring(ns.db.container.size))
+            spaceBox:SetText(tostring(ns.db.container.spacing))
+            askBox:SetText(ns.db.askMessage or ns.DEFAULT_ASK)
+            attach:SetChecked(ns.db.container.attach == "player")
+            gbAttach:SetChecked(ns.db.groupBars.attach and true or false)
+            gbLinked:SetChecked(ns.db.groupBars.linked and true or false)
+            gbDummy:SetChecked(ns.dummyParty and true or false)
+            gbPreview:SetChecked(ns.testModeGroup and true or false)
+            RefreshWindow()
+        end)
+    end)
+    window:SetScript("OnHide", function()
+        -- leaving config mode always re-locks and ends previews + dummies
+        ns.testMode = false
+        ns.testModeGroup = false
+        ns.SetUnlocked(false)
+        if ns.SetDummyPartyFrames then ns.SetDummyPartyFrames(false) end
+        unlock:SetChecked(false)
+        preview:SetChecked(false)
+        gbDummy:SetChecked(false)
+        gbPreview:SetChecked(false)
+        ns.RefreshTracker()
+    end)
+    window:Hide() -- frames start shown; OnShow handles the real opening
+end
+
+-- per-buff target-class matrix (right-click on a Grp checkbox); the same
+-- cfg.classes overrides will drive paladin blessing assignments later
+local classMenu
+function ns.ShowTargetClassMenu(entry)
+    classMenu = classMenu or CreateFrame("Frame", "UnbuffedClassMenu", UIParent, "UIDropDownMenuTemplate")
+    UIDropDownMenu_Initialize(classMenu, function()
+        local cfg = ns.GetEntryConfig(entry.key)
+        local info = UIDropDownMenu_CreateInfo()
+        info.isTitle = true
+        info.notCheckable = true
+        info.text = format(L["Buff %s on:"], entry.primaryName)
+        UIDropDownMenu_AddButton(info)
+
+        for _, token in ipairs(ns.CLASS_ORDER) do
+            info = UIDropDownMenu_CreateInfo()
+            local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
+            local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[token]) or token
+            info.text = format("|c%s%s|r", cc and cc.colorStr or "ffffffff", cname)
+            info.isNotRadio = true
+            info.keepShownOnClick = true
+            info.checked = function() return ns.TargetAllowed(entry, cfg, token) end
+            info.func = function()
+                cfg.classes = cfg.classes or {}
+                cfg.classes[token] = not ns.TargetAllowed(entry, cfg, token)
+                ns.RefreshTracker()
+            end
+            UIDropDownMenu_AddButton(info)
+        end
+
+        info = UIDropDownMenu_CreateInfo()
+        info.notCheckable = true
+        info.text = L["Reset to defaults"]
+        info.func = function()
+            cfg.classes = nil
+            ns.RefreshTracker()
+        end
+        UIDropDownMenu_AddButton(info)
+    end, "MENU")
+    ToggleDropDownMenu(1, nil, classMenu, "cursor", 0, 0)
+end
+
+function ns.RefreshWindowIfShown()
+    if window and window:IsShown() then RefreshWindow() end
+end
+
+local function ToggleWindow()
+    ns.Safecall(function()
+        if not window then BuildWindow() end
+        if window:IsShown() then
+            window:Hide()
+        else
+            window:Show()
+        end
+    end)
+end
+
+-- /unbuffed debug: tracker internals, for bug reports
+local function PrintDebug()
+    local tracked = 0
+    for _, entry in ipairs(ns.entries) do
+        if ns.GetEntryConfig(entry.key).track then tracked = tracked + 1 end
+    end
+    print(format("Unbuffed: class=%s entries=%d tracked=%d ticker=%s inCombat=%s testMode=%s",
+        tostring(ns.playerClass), #ns.entries, tracked,
+        tostring(ns.ticker ~= nil), tostring(ns.inCombat), tostring(ns.testMode)))
+    if ns.failedEvents then
+        print("Unbuffed: FAILED event registrations: " .. table.concat(ns.failedEvents, ", "))
+    end
+    if ns.PartyAnchorFrame then
+        for i = 1, 4 do
+            local _, frameName = ns.PartyAnchorFrame(i)
+            print(format("  party%d anchor frame: %s", i, frameName or "NONE FOUND"))
+        end
+    end
+    for _, v in ipairs(ns.ComputeVisible(GetTime())) do
+        print(format("  visible: %s - %s%s", v.entry.primaryName, v.state,
+            v.remaining and format(" (%ds left)", v.remaining) or ""))
+    end
+end
+
+ns.OnLogin(function()
+    SLASH_UNBUFFED1 = "/unbuffed"
+    SLASH_UNBUFFED2 = "/ubf"
+    SlashCmdList["UNBUFFED"] = function(msg)
+        msg = (msg or ""):lower():match("^%s*(.-)%s*$")
+        if msg == "debug" then
+            ns.Safecall(PrintDebug)
+        else
+            ToggleWindow()
+        end
+    end
+end)

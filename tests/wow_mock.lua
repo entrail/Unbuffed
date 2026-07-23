@@ -1,0 +1,168 @@
+-- Minimal-but-live WoW API mock set for headless Unbuffed tests (same
+-- architecture as the sibling addons: frames KEEP their events/scripts so
+-- tests drive the addon through the same paths the game uses).
+--
+-- Unbuffed-specific pieces:
+--   * spellbook = ordered list of KNOWN spell names (GetSpellBookItemName)
+--   * spellNames[id] -> localized name (GetSpellInfo); nil = unknown id
+--   * buffs = ordered aura list for UnitBuff("player", i):
+--       { name=, duration=, expirationTime= }
+--   * now backs GetTime(); combat backs InCombatLockdown()
+--   * C_Timer tickers collected in __tickers; RunTickers() flushes once
+
+local M
+
+-- generic UI object: Create* returns another object, any other Method()
+-- is a no-op. Good enough for textures/fontstrings/animations.
+local function newObj()
+    local o = {}
+    setmetatable(o, { __index = function(_, k)
+        if type(k) == "string" and k:match("^Create") then
+            return function() return newObj() end
+        end
+        if type(k) == "string" and k:match("^%u") then
+            return function() end
+        end
+        return nil
+    end })
+    return o
+end
+
+local frameMethods = {}
+function frameMethods.RegisterEvent(self, e) self.__events[e] = true end
+function frameMethods.RegisterUnitEvent(self, e) self.__events[e] = true end
+function frameMethods.UnregisterEvent(self, e) self.__events[e] = nil end
+function frameMethods.UnregisterAllEvents(self) self.__events = {} end
+function frameMethods.SetScript(self, k, fn) self.__scripts[k] = fn end
+function frameMethods.GetScript(self, k) return self.__scripts[k] end
+function frameMethods.Show(self) self.__shown = true end
+function frameMethods.Hide(self) self.__shown = false end
+function frameMethods.IsShown(self) return self.__shown end
+
+local function newFrame(kind, name, parent)
+    local f = {
+        __kind = kind, __name = name, __parent = parent, __shown = true,
+        __events = {}, __scripts = {},
+    }
+    setmetatable(f, { __index = function(_, k)
+        local m = frameMethods[k]
+        if m then return m end
+        if type(k) == "string" and k:match("^Create") then
+            return function() return newObj() end
+        end
+        if type(k) == "string" and k:match("^%u") then
+            return function() end
+        end
+        return nil
+    end })
+    table.insert(M.__frames, f)
+    if name then M[name] = f end
+    return f
+end
+
+return function()
+    M = { __frames = {}, __tickers = {} }
+
+    M.state = {
+        class = "DRUID",
+        spellbook = {},   -- ordered known spell names
+        spellNames = {},  -- id -> name
+        buffs = {},       -- { {name, duration, expirationTime}, ... }
+        party = {},       -- class tokens of party1..4, e.g. { "MAGE" }
+        unitBuffs = {},   -- ["party1"] = { {name,duration,expirationTime,source} }
+        unitDead = {},    -- ["party1"] = true
+        unitOffline = {}, -- ["party1"] = true
+        faction = "Alliance",
+        now = 1000,
+        combat = false,
+    }
+    M.__chat = {}         -- SendChatMessage capture: { {msg, channel}, ... }
+
+    -- fire a frame event through all registered frames, like the client
+    function M.Fire(event, ...)
+        for _, f in ipairs(M.__frames) do
+            if f.__events[event] and f.__scripts.OnEvent then
+                f.__scripts.OnEvent(f, event, ...)
+            end
+        end
+    end
+
+    function M.RunTickers()
+        for _, fn in ipairs(M.__tickers) do fn() end
+    end
+
+    -- ------------------------------------------------------------- API
+    M.CreateFrame = function(kind, name, parent, template) return newFrame(kind, name, parent) end
+    M.UIParent = newFrame("Frame", "UIParent")
+    M.PlayerFrame = newFrame("Frame", "PlayerFrame")
+    M.GameTooltip = newObj()
+    M.UISpecialFrames = {}
+    M.SlashCmdList = {}
+    M.StaticPopupDialogs = {}
+    M.tinsert = table.insert
+    M.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
+    M.WOW_PROJECT_BURNING_CRUSADE_CLASSIC = 5
+    M.WOW_PROJECT_ID = 2
+
+    M.C_AddOns = { GetAddOnMetadata = function() return "test" end }
+    M.C_Timer = {
+        NewTicker = function(_, fn)
+            table.insert(M.__tickers, fn)
+            return newObj() -- ticker handle, like the real API
+        end,
+        After = function(_, fn) table.insert(M.__tickers, fn) end,
+    }
+
+    M.UnitClass = function(unit)
+        if unit == nil or unit == "player" then return "Localized", M.state.class end
+        local i = tostring(unit):match("^party(%d)$")
+        local token = i and M.state.party[tonumber(i)]
+        if token then return "Localized", token end
+        return nil
+    end
+    M.UnitExists = function(unit)
+        if unit == "player" then return true end
+        local i = tostring(unit):match("^party(%d)$")
+        return (i and M.state.party[tonumber(i)]) and true or false
+    end
+    M.IsInGroup = function() return #M.state.party > 0 end
+    M.UnitFactionGroup = function() return M.state.faction end
+    M.SendChatMessage = function(msg, channel)
+        table.insert(M.__chat, { msg = msg, channel = channel })
+    end
+    M.InCombatLockdown = function() return M.state.combat end
+    M.GetTime = function() return M.state.now end
+
+    M.GetNumSpellTabs = function() return 1 end
+    M.GetSpellTabInfo = function() return "Tab", "icon", 0, #M.state.spellbook end
+    M.GetSpellBookItemName = function(i) return M.state.spellbook[i] end
+    M.GetSpellInfo = function(id) return M.state.spellNames[id] end
+    M.GetSpellTexture = function(id) return "tex:" .. tostring(id) end
+
+    M.UnitBuff = function(unit, i)
+        local list = (unit == nil or unit == "player") and M.state.buffs
+            or M.state.unitBuffs[unit] or {}
+        local b = list[i]
+        if not b then return nil end
+        -- b.source: caster unit token ("party1"), like the real 7th return
+        return b.name, "icon", 1, nil, b.duration or 0, b.expirationTime or 0, b.source
+    end
+    M.UnitIsConnected = function(unit) return not M.state.unitOffline[unit] end
+    M.UnitLevel = function(unit)
+        if unit == "player" then return M.state.level or 60 end
+        local i = tostring(unit):match("^party(%d)$")
+        if i then return (M.state.partyLevels and M.state.partyLevels[tonumber(i)]) or 60 end
+        return 0
+    end
+    M.UnitIsDeadOrGhost = function(unit) return M.state.unitDead[unit] or false end
+    M.UnitName = function(unit)
+        if unit == "player" then return "Me" end
+        local i = tostring(unit):match("^party(%d)$")
+        if i and M.state.party[tonumber(i)] then
+            return (M.state.partyNames and M.state.partyNames[tonumber(i)]) or ("Party" .. i)
+        end
+        return nil
+    end
+
+    return M
+end

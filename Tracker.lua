@@ -1,0 +1,669 @@
+local _, ns = ...
+
+-- Tracker: resolves the class's buff lines against the spellbook, scans the
+-- player's auras and computes each tracked entry's state:
+--   "ok"       buff active, not close to running out -> no icon
+--   "expiring" buff active, remaining <= warn threshold -> icon + countdown
+--   "missing"  buff not present -> icon
+-- Display.lua renders whatever ns.RefreshTracker() computes.
+
+local BOOKTYPE_SPELL = BOOKTYPE_SPELL or "spell"
+
+ns.entries = {}        -- ordered tracked entries for the player's class
+ns.entryByKey = {}
+ns.foreignEntries = {} -- other classes' buffs castable on me (US-41)
+ns.partyClasses = {}   -- class tokens currently in the party
+ns.dismissed = {}      -- [entryKey] = true: muted until the group disbands
+                       -- (session-only, never saved - "lazy buffer" escape)
+ns.inCombat = false
+ns.testMode = false      -- preview: own container (own + incoming buffs)
+ns.testModeGroup = false -- preview: group bars (dummy members)
+
+------------------------------------------------------------------------
+-- config access
+------------------------------------------------------------------------
+
+-- fresh installs track nothing (opt-in, user decision); bounce defaults on.
+-- cfg.group is nil by default = ON for groupable buffs (user decision
+-- 2026-07-23); explicit false means the user unticked it.
+local function NewCfg()
+    return { track = false, bounce = true, combat = "always", warn = nil }
+end
+
+function ns.GetEntryConfig(key)
+    local buffs = ns.ClassDB().buffs
+    local cfg = buffs[key]
+    if not cfg then
+        cfg = NewCfg()
+        buffs[key] = cfg
+    end
+    return cfg
+end
+
+-- effective warn threshold in seconds (0 = expiry warning disabled)
+function ns.WarnThreshold(entry, cfg)
+    if cfg.warn and cfg.warn > 0 then return cfg.warn end
+    local dur = ns.ClassDB().durCache[entry.key] or entry.dur
+    return ns.DefaultWarn(dur)
+end
+
+------------------------------------------------------------------------
+-- spellbook + entry resolution
+------------------------------------------------------------------------
+
+local function SpellbookNames()
+    local names = {}
+    for tab = 1, GetNumSpellTabs() do
+        local _, _, offset, numSlots = GetSpellTabInfo(tab)
+        for i = offset + 1, offset + numSlots do
+            local name = GetSpellBookItemName(i, BOOKTYPE_SPELL)
+            if name then names[name] = true end
+        end
+    end
+    return names
+end
+
+-- Build ns.entries from BUFF_LINES[class]: flavor-filtered, grouped, and
+-- gated to lines the character knows (by localized name, resolved from the
+-- rank-1 spell ID - locale-safe, rank-independent).
+function ns.BuildEntries()
+    local data = ns.BUFF_LINES[ns.playerClass or ""] or {}
+    local book = SpellbookNames()
+    local entries, byKey, byGroup = {}, {}, {}
+
+    for _, line in ipairs(data) do
+        if not line.tbc or ns.isTBC then
+            local name = GetSpellInfo(line.id)
+            if name then
+                local entry = line.group and byGroup[line.group]
+                if not entry then
+                    entry = {
+                        key = line.id, -- first group member's id = stable config key
+                        group = line.group,
+                        pool = line.pool,
+                        mutex = line.mutex,
+                        names = {},
+                        idByName = {},
+                        lines = {},
+                        dur = 0,
+                        others = false,
+                    }
+                    if line.group then byGroup[line.group] = entry end
+                    entries[#entries + 1] = entry
+                    byKey[entry.key] = entry
+                end
+                entry.names[name] = true
+                entry.idByName[name] = line.id
+                entry.lines[#entry.lines + 1] = line
+                if line.others then entry.others = true end
+                if line.noTargets then
+                    entry.noTargets = entry.noTargets or {}
+                    for token in pairs(line.noTargets) do entry.noTargets[token] = true end
+                end
+                if line.talent then entry.talent = true end
+                if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
+                    entry.minLvl = line.lvl
+                end
+                if book[name] then
+                    entry.known = true
+                    if not entry.primaryName then
+                        -- first KNOWN member = display identity (data order
+                        -- puts the single-target buff first)
+                        entry.primaryName = name
+                        entry.icon = GetSpellTexture(line.id)
+                        entry.dur = line.dur
+                    end
+                end
+            end
+        end
+    end
+
+    -- keep only entries the character can actually cast
+    local known = {}
+    for _, e in ipairs(entries) do
+        if e.known then known[#known + 1] = e end
+    end
+    ns.entries, ns.entryByKey = known, {}
+    for _, e in ipairs(known) do ns.entryByKey[e.key] = e end
+    return known
+end
+
+-- Other classes' castable-on-others buff lines -> tracked entries on ME.
+-- No spellbook gate (we can't know what the mage knows); armed at
+-- evaluation time only while the providing class is in the party.
+-- On the Era client the opposing faction's class simply doesn't exist in
+-- your groups; TBC has Blood Elf paladins / Draenei shamans, so no filter
+local function ClassAvailableToMe(class)
+    if ns.isTBC then return true end
+    if ns.playerFaction == "Horde" and class == "PALADIN" then return false end
+    if ns.playerFaction == "Alliance" and class == "SHAMAN" then return false end
+    return true
+end
+
+function ns.BuildForeignEntries()
+    local list, byGroup = {}, {}
+    for _, class in ipairs(ns.CLASS_ORDER) do
+        if class ~= ns.playerClass and ClassAvailableToMe(class) then
+            for _, line in ipairs(ns.BUFF_LINES[class] or {}) do
+                if line.others and (not line.tbc or ns.isTBC) then
+                    local name = GetSpellInfo(line.id)
+                    if name then
+                        local gkey = line.group and (class .. ":" .. line.group)
+                        local entry = gkey and byGroup[gkey]
+                        if not entry then
+                            entry = {
+                                key = line.id, provider = class, foreign = true,
+                                group = line.group, pool = line.pool, mutex = line.mutex,
+                                names = {}, idByName = {},
+                                lines = {}, dur = line.dur, others = true,
+                                primaryName = name, icon = GetSpellTexture(line.id),
+                            }
+                            if gkey then byGroup[gkey] = entry end
+                            list[#list + 1] = entry
+                        end
+                        entry.names[name] = true
+                        entry.idByName[name] = line.id
+                        entry.lines[#entry.lines + 1] = line
+                        if line.talent then entry.talent = true end
+                        -- lowest member line level = when the provider can
+                        -- first deliver SOMETHING of this entry
+                        if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
+                            entry.minLvl = line.lvl
+                        end
+                    end
+                end
+            end
+        end
+    end
+    ns.foreignEntries = list
+    return list
+end
+
+function ns.UpdatePartyClasses()
+    local t = {}    -- token -> member COUNT (blessing pool needs the number)
+    local lvls = {} -- token -> highest member level (buff level gate)
+    for i = 1, 4 do
+        local unit = "party" .. i
+        if UnitExists(unit) then
+            local _, token = UnitClass(unit)
+            if token then
+                t[token] = (t[token] or 0) + 1
+                local lvl = UnitLevel and UnitLevel(unit) or 0
+                if lvl and lvl > (lvls[token] or 0) then lvls[token] = lvl end
+            end
+        end
+    end
+    ns.partyClasses = t
+    ns.partyClassLevel = lvls
+    if next(t) == nil then
+        ns.dismissed = {} -- left the group -> dismissals expire
+    end
+end
+
+-- can any present member of the providing class plausibly know this buff?
+-- (learned spells/talents of others are NOT inspectable - the learn-level
+-- floor is the best available proxy)
+function ns.ProviderAvailable(entry)
+    if not ns.partyClasses[entry.provider] then return false end
+    if entry.minLvl and ((ns.partyClassLevel or {})[entry.provider] or 0) < entry.minLvl then
+        return false
+    end
+    return true
+end
+
+-- priority order of a pool's entries: user-promoted keys first (stored per
+-- class), then data order for the rest
+function ns.PoolOrder(pool)
+    local db = ns.ClassDB()
+    db.poolPrio = db.poolPrio or {}
+    local stored = db.poolPrio[pool] or {}
+    local valid, inStored, order = {}, {}, {}
+    local function collect(entries)
+        for _, e in ipairs(entries) do
+            if e.pool == pool then valid[e.key] = true end
+        end
+    end
+    collect(ns.entries)
+    collect(ns.foreignEntries)
+    for _, k in ipairs(stored) do
+        if valid[k] and not inStored[k] then
+            inStored[k] = true
+            order[#order + 1] = k
+        end
+    end
+    local function append(entries)
+        for _, e in ipairs(entries) do
+            if e.pool == pool and not inStored[e.key] then order[#order + 1] = e.key end
+        end
+    end
+    append(ns.entries)
+    append(ns.foreignEntries)
+    return order
+end
+
+function ns.PromotePoolEntry(pool, key)
+    local db = ns.ClassDB()
+    db.poolPrio = db.poolPrio or {}
+    local order, new = ns.PoolOrder(pool), { key }
+    for _, k in ipairs(order) do
+        if k ~= key then new[#new + 1] = k end
+    end
+    db.poolPrio[pool] = new
+end
+
+-- quick master switch over ALL incoming buffs (lazy-group escape hatch)
+function ns.ForeignEnabled()
+    return ns.ClassDB().foreignEnabled ~= false
+end
+
+-- master switch over incoming TALENT buffs - the ones a class member may
+-- simply not have picked (undetectable, see ns.ProviderAvailable)
+function ns.TalentBuffsEnabled()
+    return ns.ClassDB().talentBuffs ~= false
+end
+
+-- Track-all that respects mutex pairs: only ONE member of a pair gets
+-- checked - an already-tracked member keeps the slot (user's choice),
+-- otherwise the FIRST data-order member wins (Dampen before Amplify,
+-- which is the one you usually want).
+function ns.SetTrackAll(entries, check)
+    if not check then
+        for _, e in ipairs(entries) do ns.GetEntryConfig(e.key).track = false end
+        return
+    end
+    local mutexOwner = {}
+    for _, e in ipairs(entries) do
+        if e.mutex and not mutexOwner[e.mutex] and ns.GetEntryConfig(e.key).track then
+            mutexOwner[e.mutex] = e.key
+        end
+    end
+    for _, e in ipairs(entries) do
+        if e.mutex and not mutexOwner[e.mutex] then mutexOwner[e.mutex] = e.key end
+    end
+    for _, e in ipairs(entries) do
+        ns.GetEntryConfig(e.key).track = (not e.mutex) or (mutexOwner[e.mutex] == e.key)
+    end
+end
+
+------------------------------------------------------------------------
+-- rebuff request message (US-23)
+------------------------------------------------------------------------
+
+-- {player} target: with several providers of the class, prefer one who has
+-- NOT buffed me yet - auras carry their caster unit ("source"), so active
+-- buffs are attributed to specific members. For pool entries (blessings)
+-- any same-pool buff counts as that paladin having spent their blessing.
+-- Unattributable (source nil, out of range) or everyone-buffed -> first.
+function ns.ResolveAskUnit(entry)
+    if not entry.provider then return nil end
+    local units = {}
+    for i = 1, 4 do
+        local u = "party" .. i
+        if UnitExists(u) then
+            local _, token = UnitClass(u)
+            if token == entry.provider then units[#units + 1] = u end
+        end
+    end
+    if #units <= 1 then return units[1] end
+
+    local relevant = {}
+    if entry.pool then
+        for _, e in ipairs(ns.foreignEntries) do
+            if e.pool == entry.pool and e.provider == entry.provider then
+                for name in pairs(e.names) do relevant[name] = true end
+            end
+        end
+    else
+        for name in pairs(entry.names) do relevant[name] = true end
+    end
+
+    local buffedNames = {}
+    for i = 1, 64 do
+        local name, _, _, _, _, _, source = UnitBuff("player", i)
+        if not name then break end
+        if relevant[name] and source then
+            local n = UnitName(source)
+            if n then buffedNames[n] = true end
+        end
+    end
+    for _, u in ipairs(units) do
+        local n = UnitName(u)
+        if n and not buffedNames[n] then return u end
+    end
+    return units[1]
+end
+
+-- all currently-shown incoming buffs of one provider class, in display
+-- order - so ONE click can ask for everything that class owes you
+function ns.CollectMissingForProvider(provider, now)
+    local names = {}
+    for _, v in ipairs(ns.ComputeVisible(now or GetTime())) do
+        if v.foreign and v.entry.provider == provider then
+            names[#names + 1] = GetSpellInfo(v.spellID) or v.entry.primaryName
+        end
+    end
+    return names
+end
+
+function ns.BuildAskMessage(entry, buffName)
+    local template = ns.db and ns.db.askMessage
+    if not template or template == "" then template = ns.DEFAULT_ASK end
+    local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
+        or entry.provider or ""
+    local msg = template:gsub("{buff}", buffName):gsub("{spell}", buffName):gsub("{class}", cname)
+    if msg:find("{player}", 1, true) then
+        local unit = ns.ResolveAskUnit(entry)
+        local pname = unit and UnitName(unit) or cname
+        msg = msg:gsub("{player}", pname)
+    end
+    return msg
+end
+
+------------------------------------------------------------------------
+-- aura scan + evaluation
+------------------------------------------------------------------------
+
+-- name -> { remaining, duration }; longest remaining wins on duplicates.
+-- Works for any friendly unit; remaining time on OTHER units is only known
+-- for auras the player cast (client limitation, accepted in US-40)
+function ns.ScanUnitAuras(unit, now)
+    local auras = {}
+    for i = 1, 64 do
+        local name, _, _, _, duration, expirationTime = UnitBuff(unit, i)
+        if not name then break end
+        local remaining
+        if expirationTime and expirationTime > 0 then
+            remaining = expirationTime - now
+        end
+        local prev = auras[name]
+        if not prev or (remaining or math.huge) > (prev.remaining or math.huge) then
+            auras[name] = { remaining = remaining, duration = duration }
+        end
+    end
+    return auras
+end
+
+local function CombatAllows(cfg)
+    if cfg.combat == "combat" then return ns.inCombat end
+    if cfg.combat == "nocombat" then return not ns.inCombat end
+    return true
+end
+
+-- one entry against the aura snapshot -> state, remaining, activeLineID.
+-- passive = true skips the durCache/lastActive writes (used for OTHER
+-- units' auras, which must not pollute the player's own memory)
+function ns.EvaluateEntry(entry, cfg, auras, passive)
+    local best, bestName
+    for name in pairs(entry.names) do
+        local aura = auras[name]
+        if aura and (not best or (aura.remaining or math.huge) > (best.remaining or math.huge)) then
+            best, bestName = aura, name
+        end
+    end
+    if not best then return "missing", nil, nil end
+    if not passive and best.duration and best.duration > 0 then
+        ns.ClassDB().durCache[entry.key] = best.duration -- self-healing durations
+    end
+    local activeID = entry.idByName[bestName]
+    if activeID and not passive then
+        -- remembered so a MISSING icon can show the member that dropped
+        -- (matters for icon-per-choice groups: aspects, paladin auras)
+        ns.ClassDB().lastActive[entry.key] = activeID
+    end
+    local warn = ns.WarnThreshold(entry, cfg)
+    if warn > 0 and best.remaining and best.remaining <= warn then
+        return "expiring", best.remaining, activeID
+    end
+    return "ok", best.remaining, activeID
+end
+
+-- full pass: returns the ordered list of icons to show
+-- { { entry, cfg, state = "missing"|"expiring", remaining? }, ... }
+local function AuraPresent(entry, auras)
+    for name in pairs(entry.names) do
+        if auras[name] then return true end
+    end
+    return false
+end
+
+local AddVisible -- defined below EvalList
+
+-- Pool entries (paladin blessings): a target holds ONE buff per provider
+-- member, so with P paladins and A pool buffs already on me, only the top
+-- (P - A) tracked-but-missing entries BY PRIORITY may show an icon.
+-- Expiring pool buffs are unaffected - they are already on me.
+local function PoolMissingAllowance(entries, auras, isForeign)
+    local pools, allowed = {}, {}
+    for _, entry in ipairs(entries) do
+        if entry.pool then
+            local p = pools[entry.pool]
+            if not p then
+                p = {
+                    capacity = isForeign and (ns.partyClasses[entry.provider] or 0) or 1,
+                    active = 0,
+                    byKey = {},
+                }
+                pools[entry.pool] = p
+            end
+            p.byKey[entry.key] = entry
+            -- ANY pool buff on me consumes a provider, tracked or not
+            if AuraPresent(entry, auras) then p.active = p.active + 1 end
+        end
+    end
+    for pool, p in pairs(pools) do
+        local budget = math.max(0, p.capacity - p.active)
+        for _, key in ipairs(ns.PoolOrder(pool)) do
+            local entry = p.byKey[key]
+            if entry and budget > 0 then
+                local cfg = ns.GetEntryConfig(key)
+                local eligible = cfg.track and CombatAllows(cfg)
+                if isForeign then
+                    eligible = eligible and not ns.dismissed[key]
+                        and ns.ProviderAvailable(entry)
+                        and (not entry.talent or ns.TalentBuffsEnabled())
+                end
+                if eligible and not AuraPresent(entry, auras) then
+                    allowed[key] = true
+                    budget = budget - 1
+                end
+            end
+        end
+    end
+    return allowed
+end
+
+local function EvalList(visible, entries, auras, isForeign)
+    local poolAllowed = PoolMissingAllowance(entries, auras, isForeign)
+    local seenMutex = {}
+    for _, entry in ipairs(entries) do
+        local cfg = ns.GetEntryConfig(entry.key)
+        local eligible = cfg.track and CombatAllows(cfg)
+        if isForeign then
+            -- armed only while someone of the providing class is in the
+            -- party AND high enough level to plausibly know the buff
+            eligible = eligible and ns.ProviderAvailable(entry)
+                and not ns.dismissed[entry.key]
+                and (not entry.talent or ns.TalentBuffsEnabled())
+        end
+        if eligible and entry.mutex then
+            -- exclusive pair (Dampen/Amplify): first tracked one wins
+            if seenMutex[entry.mutex] then eligible = false else seenMutex[entry.mutex] = true end
+        end
+        if eligible then
+            local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras)
+            if state == "missing" and entry.pool and not poolAllowed[entry.key] then
+                state = "ok" -- pool budget exhausted -> suppressed
+            end
+            if state ~= "ok" then
+                AddVisible(visible, entry, cfg, state, remaining, activeID)
+            end
+        end
+    end
+end
+
+AddVisible = function(visible, entry, cfg, state, remaining, activeID)
+    -- icon identity: the active member (expiring), else the member that
+    -- was last seen active (missing), else the primary line
+    local spellID = activeID or ns.ClassDB().lastActive[entry.key] or entry.key
+    visible[#visible + 1] = {
+        entry = entry, cfg = cfg, state = state, remaining = remaining,
+        spellID = spellID,
+        icon = GetSpellTexture(spellID) or entry.icon,
+        foreign = entry.foreign,
+    }
+end
+
+function ns.ComputeVisible(now)
+    local visible = {}
+    if ns.testMode then
+        local function preview(entry)
+            local cfg = ns.GetEntryConfig(entry.key)
+            if cfg.track then
+                local warn = ns.WarnThreshold(entry, cfg)
+                if warn > 0 then
+                    AddVisible(visible, entry, cfg, "expiring", warn)
+                else
+                    AddVisible(visible, entry, cfg, "missing")
+                end
+            end
+        end
+        for _, entry in ipairs(ns.entries) do preview(entry) end
+        if ns.ForeignEnabled() then
+            for _, entry in ipairs(ns.foreignEntries) do preview(entry) end
+        end
+        return visible
+    end
+
+    local auras = ns.ScanUnitAuras("player", now)
+    EvalList(visible, ns.entries, auras, false)
+    if ns.ForeignEnabled() then
+        EvalList(visible, ns.foreignEntries, auras, true)
+    end
+    return visible
+end
+
+-- Which target classes receive this outgoing buff: cfg.classes[token]
+-- (true/false) overrides, nil falls back to the data default (noTargets).
+-- The same matrix will drive paladin blessing assignments later.
+function ns.TargetAllowed(entry, cfg, classToken)
+    if not classToken then return true end
+    local override = cfg.classes and cfg.classes[classToken]
+    if override ~= nil then return override end
+    return not (entry.noTargets and entry.noTargets[classToken])
+end
+
+-- US-40: my buffs on party members -> per-member icon lists.
+-- members[i] = { unit, name, list = {vis...}, dummy? } for live/dummy
+-- members; offline and dead members are skipped entirely.
+function ns.ComputeGroupVisible(now)
+    local members = {}
+    if ns.testModeGroup then
+        -- four dummy members so the bars can be positioned anywhere
+        for i = 1, 4 do
+            local list = {}
+            for _, entry in ipairs(ns.entries) do
+                local cfg = ns.GetEntryConfig(entry.key)
+                if cfg.track and cfg.group ~= false and entry.others then
+                    local warn = ns.WarnThreshold(entry, cfg)
+                    list[#list + 1] = {
+                        entry = entry, cfg = cfg,
+                        state = warn > 0 and "expiring" or "missing",
+                        remaining = warn > 0 and warn or nil,
+                        spellID = entry.key, icon = entry.icon,
+                    }
+                end
+            end
+            members[i] = { unit = "party" .. i, name = string.format(ns.L["Member %d"], i), list = list, dummy = true }
+        end
+        return members
+    end
+    for i = 1, 4 do
+        local unit = "party" .. i
+        if UnitExists(unit) and UnitIsConnected(unit) and not UnitIsDeadOrGhost(unit) then
+            local auras = ns.ScanUnitAuras(unit, now)
+            local _, mClass = UnitClass(unit)
+            local list = {}
+            for _, entry in ipairs(ns.entries) do
+                local cfg = ns.GetEntryConfig(entry.key)
+                if cfg.track and cfg.group ~= false and entry.others and CombatAllows(cfg)
+                    and ns.TargetAllowed(entry, cfg, mClass) then
+                    local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras, true)
+                    if state ~= "ok" then
+                        local spellID = activeID or entry.key
+                        list[#list + 1] = {
+                            entry = entry, cfg = cfg, state = state, remaining = remaining,
+                            spellID = spellID, icon = GetSpellTexture(spellID) or entry.icon,
+                        }
+                    end
+                end
+            end
+            members[i] = { unit = unit, name = UnitName(unit), list = list }
+        end
+    end
+    return members
+end
+
+function ns.RefreshTracker()
+    if not ns.db or not ns.playerClass then return end
+    local now = GetTime()
+    ns.UpdateDisplay(ns.ComputeVisible(now))
+    if ns.UpdateGroupBars then
+        ns.UpdateGroupBars(ns.ComputeGroupVisible(now))
+    end
+end
+
+------------------------------------------------------------------------
+-- events
+------------------------------------------------------------------------
+
+ns.OnLogin(function()
+    ns.inCombat = InCombatLockdown() and true or false
+    ns.BuildEntries()
+    ns.BuildForeignEntries()
+    ns.UpdatePartyClasses()
+    ns.RefreshTracker()
+
+    -- 1 s heartbeat FIRST: countdown text, warn-threshold crossings, and a
+    -- safety net that keeps state fresh even if an event below is missing
+    -- on this client (a failed RegisterEvent must never kill the tracker -
+    -- exactly that silently disabled all updates on the era client once)
+    ns.ticker = C_Timer.NewTicker(1, function() ns.Safecall(ns.RefreshTracker) end)
+
+    local f = CreateFrame("Frame")
+    f:SetScript("OnEvent", function(_, event, unit)
+        if event == "UNIT_AURA" then
+            if unit == "player" or (type(unit) == "string" and unit:find("^party%d")) then
+                ns.RefreshTracker()
+            end
+        elseif event == "PLAYER_REGEN_DISABLED" then
+            ns.inCombat = true
+            ns.RefreshTracker()
+        elseif event == "PLAYER_REGEN_ENABLED" then
+            ns.inCombat = false
+            ns.RefreshTracker()
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            ns.UpdatePartyClasses()
+            ns.RefreshTracker()
+        else -- SPELLS_CHANGED (also fires when learning a spell)
+            ns.BuildEntries()
+            ns.RefreshTracker()
+        end
+    end)
+
+    local function tryRegister(event)
+        local ok = pcall(f.RegisterEvent, f, event)
+        if not ok then
+            ns.failedEvents = ns.failedEvents or {}
+            ns.failedEvents[#ns.failedEvents + 1] = event
+        end
+    end
+    -- unfiltered: group bars (US-40) need party1-4 aura changes too;
+    -- the handler filters to player + party units
+    tryRegister("UNIT_AURA")
+    -- NOT registered: LEARNED_SPELL_IN_TAB - gone from the era client
+    -- (verified in-game 2026-07-23), and SPELLS_CHANGED covers learning
+    tryRegister("SPELLS_CHANGED")
+    tryRegister("PLAYER_REGEN_DISABLED")
+    tryRegister("PLAYER_REGEN_ENABLED")
+    tryRegister("GROUP_ROSTER_UPDATE")
+end)

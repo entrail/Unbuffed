@@ -1,0 +1,5 @@
+package-as: Unbuffed
+
+ignore:
+    - README.md
+    - tests
