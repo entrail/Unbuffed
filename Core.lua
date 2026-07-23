@@ -102,6 +102,17 @@ frame:SetScript("OnEvent", function(self, event, arg1)
         if UnbuffedDB.askMessage == "Missing buff: {buff} - can someone rebuff me please?" then
             UnbuffedDB.askMessage = ns.DEFAULT_ASK
         end
+        -- one-time: cfg.track default flipped to ON ("no setup needed",
+        -- 2026-07-23); clear the auto-written false values (mutex buffs
+        -- stay opt-in via ns.IsTracked)
+        if not UnbuffedDB.trackDefaultMigrated then
+            UnbuffedDB.trackDefaultMigrated = true
+            for _, classDB in pairs(UnbuffedDB.classes or {}) do
+                for _, cfg in pairs(classDB.buffs or {}) do
+                    if cfg.track == false then cfg.track = nil end
+                end
+            end
+        end
         -- one-time: cfg.group default flipped to ON (nil = on); clear the
         -- auto-written false values from the feature's first hours
         if not UnbuffedDB.groupDefaultMigrated then

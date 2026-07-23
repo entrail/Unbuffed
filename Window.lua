@@ -44,12 +44,12 @@ end
 -- for master-checkbox mirrors: a mutex pair counts as tracked when EITHER
 -- partner is (otherwise "track all" could never show checked)
 local function EffectivelyTracked(entry)
-    if ns.GetEntryConfig(entry.key).track then return true end
+    if ns.IsTracked(entry, ns.GetEntryConfig(entry.key)) then return true end
     if entry.mutex then
         for _, list in ipairs({ ns.entries, ns.foreignEntries }) do
             for _, e in ipairs(list) do
                 if e.mutex == entry.mutex and e.key ~= entry.key
-                    and ns.GetEntryConfig(e.key).track then
+                    and ns.IsTracked(e, ns.GetEntryConfig(e.key)) then
                     return true
                 end
             end
@@ -381,11 +381,11 @@ local function FillRow(row, entry, isForeign)
 
     -- mutex partner tracked (Dampen vs Amplify) -> this row is locked out
     local mutexBlocked = false
-    if entry.mutex and not cfg.track then
+    if entry.mutex and not ns.IsTracked(entry, cfg) then
         local function scan(list)
             for _, e in ipairs(list) do
                 if e.mutex == entry.mutex and e.key ~= entry.key
-                    and ns.GetEntryConfig(e.key).track then
+                    and ns.IsTracked(e, ns.GetEntryConfig(e.key)) then
                     mutexBlocked = true
                 end
             end
@@ -411,7 +411,7 @@ local function FillRow(row, entry, isForeign)
         text = format("|c%s%s|r %s", cc and cc.colorStr or "ffaaaaaa", cname, text)
     end
     row.text:SetText(text)
-    row.track:SetChecked(cfg.track)
+    row.track:SetChecked(ns.IsTracked(entry, cfg))
     row.bounce:SetChecked(cfg.bounce)
     row.combat:SetText(COMBAT_LABEL[cfg.combat] or COMBAT_LABEL.always)
     UpdateWarnBox(row.warn, entry, cfg)

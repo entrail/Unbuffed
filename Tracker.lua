@@ -23,11 +23,18 @@ ns.testModeGroup = false -- preview: group bars (dummy members)
 -- config access
 ------------------------------------------------------------------------
 
--- fresh installs track nothing (opt-in, user decision); bounce defaults on.
--- cfg.group is nil by default = ON for groupable buffs (user decision
--- 2026-07-23); explicit false means the user unticked it.
+-- "no setup needed": tracking and the group flag default ON (nil = on,
+-- explicit false = the user unticked). Bounce defaults on too.
 local function NewCfg()
-    return { track = false, bounce = true, combat = "always", warn = nil }
+    return { bounce = true, combat = "always", warn = nil }
+end
+
+-- Mutex pairs (Dampen/Amplify) are the one exception to default-on:
+-- auto-picking one of two opposite buffs would be wrong, so they need an
+-- explicit tick.
+function ns.IsTracked(entry, cfg)
+    if entry.mutex then return cfg.track == true end
+    return cfg.track ~= false
 end
 
 function ns.GetEntryConfig(key)
@@ -273,7 +280,7 @@ function ns.SetTrackAll(entries, check)
     end
     local mutexOwner = {}
     for _, e in ipairs(entries) do
-        if e.mutex and not mutexOwner[e.mutex] and ns.GetEntryConfig(e.key).track then
+        if e.mutex and not mutexOwner[e.mutex] and ns.GetEntryConfig(e.key).track == true then
             mutexOwner[e.mutex] = e.key
         end
     end
@@ -456,7 +463,7 @@ local function PoolMissingAllowance(entries, auras, isForeign)
             local entry = p.byKey[key]
             if entry and budget > 0 then
                 local cfg = ns.GetEntryConfig(key)
-                local eligible = cfg.track and CombatAllows(cfg)
+                local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
                 if isForeign then
                     eligible = eligible and not ns.dismissed[key]
                         and ns.ProviderAvailable(entry)
@@ -477,7 +484,7 @@ local function EvalList(visible, entries, auras, isForeign)
     local seenMutex = {}
     for _, entry in ipairs(entries) do
         local cfg = ns.GetEntryConfig(entry.key)
-        local eligible = cfg.track and CombatAllows(cfg)
+        local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
         if isForeign then
             -- armed only while someone of the providing class is in the
             -- party AND high enough level to plausibly know the buff
@@ -518,7 +525,7 @@ function ns.ComputeVisible(now)
     if ns.testMode then
         local function preview(entry)
             local cfg = ns.GetEntryConfig(entry.key)
-            if cfg.track then
+            if ns.IsTracked(entry, cfg) then
                 local warn = ns.WarnThreshold(entry, cfg)
                 if warn > 0 then
                     AddVisible(visible, entry, cfg, "expiring", warn)
@@ -563,7 +570,7 @@ function ns.ComputeGroupVisible(now)
             local list = {}
             for _, entry in ipairs(ns.entries) do
                 local cfg = ns.GetEntryConfig(entry.key)
-                if cfg.track and cfg.group ~= false and entry.others then
+                if ns.IsTracked(entry, cfg) and cfg.group ~= false and entry.others then
                     local warn = ns.WarnThreshold(entry, cfg)
                     list[#list + 1] = {
                         entry = entry, cfg = cfg,
@@ -585,7 +592,7 @@ function ns.ComputeGroupVisible(now)
             local list = {}
             for _, entry in ipairs(ns.entries) do
                 local cfg = ns.GetEntryConfig(entry.key)
-                if cfg.track and cfg.group ~= false and entry.others and CombatAllows(cfg)
+                if ns.IsTracked(entry, cfg) and cfg.group ~= false and entry.others and CombatAllows(cfg)
                     and ns.TargetAllowed(entry, cfg, mClass) then
                     local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras, true)
                     if state ~= "ok" then

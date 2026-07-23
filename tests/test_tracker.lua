@@ -3,9 +3,17 @@
 local T = UB_TEST
 local test, assertEqual, assertTrue, assertFalse = T.test, T.assertEqual, T.assertTrue, T.assertFalse
 
+-- tracking defaults ON ("no setup needed"); scenario tests start from a
+-- clean untracked slate and opt individual buffs back in via track()
+local function resetTracking(b)
+    b.ns.SetTrackAll(b.ns.entries, false)
+    b.ns.SetTrackAll(b.ns.foreignEntries, false)
+    return b
+end
+
 -- druid boot: knows MotW, GotW, Thorns, Omen of Clarity; NOT Nature's Grasp
 local function druidBoot(setup)
-    return T.boot(function(m)
+    return resetTracking(T.boot(function(m)
         m.state.class = "DRUID"
         m.state.spellNames = {
             [1126] = "Mark of the Wild",
@@ -16,7 +24,7 @@ local function druidBoot(setup)
         }
         m.state.spellbook = { "Mark of the Wild", "Gift of the Wild", "Thorns", "Omen of Clarity" }
         if setup then setup(m) end
-    end)
+    end))
 end
 
 local function track(b, key, cfgOverrides)
@@ -37,9 +45,27 @@ test("entries: groups merge, unknown lines drop, order kept", function()
     assertEqual(e[3].key, 16864, "omen entry")
 end)
 
-test("fresh install tracks nothing (opt-in)", function()
-    local b = druidBoot()
-    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "opt-in default")
+test("fresh install tracks everything (no setup needed)", function()
+    -- raw boot WITHOUT the test reset: defaults apply
+    local b = T.boot(function(m)
+        m.state.class = "DRUID"
+        m.state.spellNames = {
+            [1126] = "Mark of the Wild", [21849] = "Gift of the Wild",
+            [467] = "Thorns", [16864] = "Omen of Clarity",
+        }
+        m.state.spellbook = { "Mark of the Wild", "Gift of the Wild", "Thorns", "Omen of Clarity" }
+    end)
+    -- unbuffed character -> all three entries (motw group, thorns, omen)
+    -- show missing out of the box
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 3, "everything tracked by default")
+
+    -- mutex pairs are the exception: they need an explicit choice
+    local b2 = T.boot(function(m)
+        m.state.class = "MAGE"
+        m.state.spellNames = { [604] = "Dampen Magic", [1008] = "Amplify Magic" }
+        m.state.spellbook = { "Dampen Magic", "Amplify Magic" }
+    end)
+    assertEqual(#b2.ns.ComputeVisible(b2.m.state.now), 0, "mutex pair stays opt-in")
 end)
 
 test("missing buff shows, either group member satisfies", function()
@@ -262,11 +288,11 @@ local BLESSING_NAMES = {
 }
 
 local function blessingBoot(party)
-    return T.boot(function(m)
+    return resetTracking(T.boot(function(m)
         m.state.class = "DRUID"
         for id, n in pairs(BLESSING_NAMES) do m.state.spellNames[id] = n end
         m.state.party = party
-    end)
+    end))
 end
 
 test("blessing pool: only as many missing icons as paladins", function()
