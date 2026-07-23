@@ -101,6 +101,7 @@ ns.BUFF_LINES = {
     SHAMAN = {
         { id = 324,   lvl = 8,  dur = 600, group = "shield" },                -- Lightning Shield
         { id = 24398, lvl = 62, dur = 600, group = "shield", tbc = true },    -- Water Shield
+        { id = 974,   lvl = 50, dur = 600, others = true, tbc = true, talent = true }, -- Earth Shield (41-pt resto talent)
     },
     WARLOCK = {
         { id = 687,   lvl = 1,  dur = 1800, group = "armor" },                -- Demon Skin
