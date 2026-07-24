@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.2 (2026-07-24)
+
+- Maintenance release: release notes now come from a curated changelog
+  instead of raw commit output. No in-game changes.
+
 ## v1.1.1 (2026-07-24)
 
 - The "check where" rule now defaults to open-world range gating: party buff
