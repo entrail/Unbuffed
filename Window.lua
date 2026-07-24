@@ -801,6 +801,7 @@ local function BuildWindow()
             g.attach = true
             g.attachX = ns.GROUPBAR_DEFAULT_X -- ticking resets to default relation
             g.attachY = ns.GROUPBAR_DEFAULT_Y
+            g.attachOffsets = {} -- per-bar offsets reset with it
         else
             ns.CaptureGroupBarPositions() -- unticking keeps them in place
             g.attach = false
@@ -812,20 +813,22 @@ local function BuildWindow()
     gbAttachLabel:SetPoint("LEFT", gbAttach, "RIGHT", 2, 0)
     gbAttachLabel:SetText(L["Attach to frames"])
     window.gbAttach = gbAttach
-    AddTip(gbAttach, L["Attach to party frames"], L["Stick each bar to its party member frame with one shared offset - dragging any bar moves all of them."])
+    AddTip(gbAttach, L["Attach to party frames"], L["Stick each bar to its party member frame. With Move together on, dragging any bar adjusts one shared offset for all; off, each bar keeps its own offset."])
 
-    -- free-mode link: dragging one bar moves the whole set together
+    -- link: dragging one bar moves the whole set together (both modes)
     local gbLinked = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     gbLinked:SetSize(24, 24)
     gbLinked:SetPoint("LEFT", gbAttachLabel, "RIGHT", 4, 0)
     gbLinked:SetScript("OnClick", function(self)
         ns.db.groupBars.linked = self:GetChecked() and true or false
+        -- attached bars snap between shared and per-bar offsets
+        ns.ApplyGroupBarPositions()
     end)
     local gbLinkedLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
     gbLinkedLabel:SetPoint("LEFT", gbLinked, "RIGHT", 2, 0)
     gbLinkedLabel:SetText(L["Move together"])
     window.gbLinked = gbLinked
-    AddTip(gbLinked, L["Move together"], L["In free mode, dragging one bar moves the whole set by the same distance."])
+    AddTip(gbLinked, L["Move together"], L["Dragging one bar moves the whole set by the same distance. Untick to position each bar individually - also while attached."])
 
     -- fake party frames as positioning targets while solo
     local gbDummy = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")

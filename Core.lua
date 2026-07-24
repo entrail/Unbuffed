@@ -31,9 +31,10 @@ local defaults = {
     -- per-party-member bars showing MY buffs missing on them (US-40)
     groupBars = {
         attach = false,   -- true: anchor each bar to its party unit frame
-        attachX = 4,      -- shared offset (bar LEFT from frame RIGHT);
-        attachY = 0,      -- dragging any bar adjusts it for all
-        linked = false,   -- free mode: dragging one bar moves all together
+        attachX = 4,      -- shared offset (bar LEFT from frame RIGHT),
+        attachY = 0,      -- used while linked; dragging any bar adjusts it
+        linked = false,   -- dragging one bar moves all together
+        attachOffsets = {}, -- [i] = {x,y} per-bar offsets (attach, unlinked)
         positions = {},   -- [i] = {point,x,y} free positions per bar
     },
     -- recorded geometry of the REAL party frames (seen while grouped);

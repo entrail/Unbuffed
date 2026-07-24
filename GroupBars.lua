@@ -3,9 +3,10 @@ local L = ns.L
 local format = string.format
 
 -- US-40: one bar per party member showing MY buffs missing (or about to
--- run out) on them. Bars are individually draggable in free mode; in
--- attach mode each bar anchors to its PartyMemberFrame with ONE shared
--- offset - dragging any bar adjusts the relation for all of them.
+-- run out) on them. In attach mode each bar anchors to its
+-- PartyMemberFrame; "Move together" (linked) decides whether dragging a
+-- bar adjusts ONE shared offset for the whole set or only that bar's
+-- own. In free mode linked drags the whole set by the same delta.
 -- Icons carry a secure overlay casting the buff ON that member (out of
 -- combat only, same state-driver pattern as Display.lua).
 
@@ -165,21 +166,32 @@ function ns.PartyAnchorFrame(i)
     return nil
 end
 
+-- attach offset for bar i: the shared pair while linked, the bar's own
+-- (falling back to the shared pair) while unlinked
+local function AttachOffset(i)
+    local g = ns.db.groupBars
+    if not g.linked and g.attachOffsets and g.attachOffsets[i] then
+        local o = g.attachOffsets[i]
+        return o.x, o.y
+    end
+    return g.attachX or ns.GROUPBAR_DEFAULT_X, g.attachY or ns.GROUPBAR_DEFAULT_Y
+end
+
 local function ApplyBarPosition(i)
     local bar = bars[i]
     if not bar or bar.dragging then return end -- never fight an active drag
     local g = ns.db.groupBars
     bar:ClearAllPoints()
     if g.attach then
+        local ox, oy = AttachOffset(i)
         local pf = ns.PartyAnchorFrame(i)
         if pf then
-            bar:SetPoint("LEFT", pf, "RIGHT", g.attachX or ns.GROUPBAR_DEFAULT_X,
-                g.attachY or ns.GROUPBAR_DEFAULT_Y)
+            bar:SetPoint("LEFT", pf, "RIGHT", ox, oy)
         else
             -- no visible party frame (solo preview): synthetic column
             -- roughly where the default party frames live
             bar:SetPoint("TOPLEFT", UIParent, "TOPLEFT",
-                110 + (g.attachX or 0), -(150 + (i - 1) * 55) + (g.attachY or 0))
+                110 + ox, -(150 + (i - 1) * 55) + oy)
         end
     else
         local p = FreePosition(i)
@@ -293,12 +305,20 @@ local function CreateBar(i)
         local g = ns.db.groupBars
         local left, bottom = bar:GetLeft(), bar:GetBottom()
         if g.attach then
-            -- attached: the drag DELTA adjusts the shared offset, so all
-            -- bars move together and stay relative to their frames -
-            -- works against real frames, dummies and the solo fallback
+            -- attached: the drag DELTA adjusts the offset, so bars stay
+            -- relative to their frames - works against real frames,
+            -- dummies and the solo fallback. Linked: the shared offset
+            -- (all bars move); unlinked: only this bar's own offset.
             if left and bar.dragStartLeft then
-                g.attachX = (g.attachX or ns.GROUPBAR_DEFAULT_X) + (left - bar.dragStartLeft)
-                g.attachY = (g.attachY or ns.GROUPBAR_DEFAULT_Y) + (bottom - bar.dragStartBottom)
+                local dx, dy = left - bar.dragStartLeft, bottom - bar.dragStartBottom
+                if g.linked then
+                    g.attachX = (g.attachX or ns.GROUPBAR_DEFAULT_X) + dx
+                    g.attachY = (g.attachY or ns.GROUPBAR_DEFAULT_Y) + dy
+                else
+                    local ox, oy = AttachOffset(i)
+                    g.attachOffsets = g.attachOffsets or {}
+                    g.attachOffsets[i] = { x = ox + dx, y = oy + dy }
+                end
             end
             ns.ApplyGroupBarPositions()
         elseif g.linked and bar.dragStartOthers then
