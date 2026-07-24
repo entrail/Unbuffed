@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.1.3 (2026-07-24)
+
+- Re-release of 1.1.2 (the 1.1.2 package never got built). No in-game
+  changes.
+
 ## v1.1.2 (2026-07-24)
 
 - Maintenance release: release notes now come from a curated changelog
