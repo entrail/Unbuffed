@@ -25,9 +25,10 @@ ns.testModeGroup = false -- preview: group bars (dummy members)
 
 -- "no setup needed": tracking and the group flag default ON (nil = on,
 -- explicit false = the user unticked). Bounce defaults on too.
--- where = "any" | "instance" | "range" - see WhereAllows below.
+-- where = "any" | "instance" | "range" - see WhereAllows below; "range"
+-- is the default (open-world noise gate), nil is treated the same.
 local function NewCfg()
-    return { bounce = true, combat = "always", where = "any", warn = nil }
+    return { bounce = true, combat = "always", where = "range", warn = nil }
 end
 
 -- Mutex pairs (Dampen/Amplify) are the one exception to default-on:
@@ -397,10 +398,10 @@ local function CombatAllows(cfg)
     return true
 end
 
--- "Check where" rule (cfg.where, nil = "any"):
---   "any"      check everywhere (default)
+-- "Check where" rule (cfg.where, nil = "range"):
+--   "any"      check everywhere
 --   "instance" only while inside an instance
---   "range"    inside instances always; in the open world only while the
+--   "range"    (default) inside instances always; in the open world only while the
 --              relevant unit is within ~40 yd - the member unit for group
 --              bars, any capable provider member for incoming buffs. Own
 --              self-buffs have no range concept and always pass.
@@ -429,7 +430,7 @@ local function ProviderInRange(entry)
 end
 
 local function WhereAllows(cfg, entry, unit)
-    local mode = cfg.where or "any"
+    local mode = cfg.where or "range"
     if mode == "any" then return true end
     if mode == "instance" then return InInstance() end
     -- "range"

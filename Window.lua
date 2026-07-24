@@ -21,7 +21,7 @@ local COMBAT_OPTIONS = {
     { value = "combat",   text = L["In combat"] },
     { value = "nocombat", text = L["Out of combat"] },
 }
--- second rule layer: WHERE the buff is checked (cfg.where, "any" default)
+-- second rule layer: WHERE the buff is checked (cfg.where, "range" default)
 -- ordered least -> most restrictive
 local WHERE_OPTIONS = {
     { value = "any",      text = L["Everywhere"] },
@@ -33,7 +33,7 @@ local WHERE_SUFFIX = {
     instance = " |cff9ecbff(inst)|r",
     range = " |cff9ecbff(rng)|r",
 }
-local function NormalizeWhere(v) return v or "any" end
+local function NormalizeWhere(v) return v or "range" end
 local function CombatButtonText(combat, where)
     return (COMBAT_LABEL[combat] or COMBAT_LABEL.always) .. WHERE_SUFFIX[NormalizeWhere(where)]
 end
