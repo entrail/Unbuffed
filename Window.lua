@@ -11,16 +11,94 @@ local rows = {}
 
 local ROW_HEIGHT = 26
 local COL_GROUP, COL_BOUNCE, COL_COMBAT, COL_WARN = 300, 340, 400, 525
-local COMBAT_ORDER = { "always", "combat", "nocombat" }
 local COMBAT_LABEL = {
     always = L["Always"],
     combat = L["In combat"],
     nocombat = L["Out of combat"],
 }
+local COMBAT_OPTIONS = {
+    { value = "always",   text = L["Always"] },
+    { value = "combat",   text = L["In combat"] },
+    { value = "nocombat", text = L["Out of combat"] },
+}
+-- second rule layer: WHERE the buff is checked (cfg.where, "any" default)
+-- ordered least -> most restrictive
+local WHERE_OPTIONS = {
+    { value = "any",      text = L["Everywhere"] },
+    { value = "range",    text = L["In range only in the open world (always in instances)"] },
+    { value = "instance", text = L["In instances only"] },
+}
+local WHERE_SUFFIX = {
+    any = "",
+    instance = " |cff9ecbff(inst)|r",
+    range = " |cff9ecbff(rng)|r",
+}
+local function NormalizeWhere(v) return v or "any" end
+local function CombatButtonText(combat, where)
+    return (COMBAT_LABEL[combat] or COMBAT_LABEL.always) .. WHERE_SUFFIX[NormalizeWhere(where)]
+end
 local GROW_ORDER = { "RIGHT", "LEFT", "UP", "DOWN" }
 local GROW_LABEL = { RIGHT = L["Right"], LEFT = L["Left"], UP = L["Up"], DOWN = L["Down"] }
 
+-- bounce modes: stored in cfg.bounce (true/false kept from v1.0 saves)
+local BOUNCE_OPTIONS = {
+    { value = true,    label = L["On"],  text = L["Bounce constantly"] },
+    { value = "pulse", label = L["15s"], text = L["A few bounces every 15 seconds"] },
+    { value = false,   label = L["Off"], text = L["Don't bounce"] },
+}
+local BOUNCE_LABEL = {}
+for _, o in ipairs(BOUNCE_OPTIONS) do BOUNCE_LABEL[o.value] = o.label end
+
+-- old saves may lack the field entirely; the default is "on"
+local function NormalizeBounce(v)
+    if v == nil then return true end
+    return v
+end
+
 local RefreshWindow -- forward
+
+-- small pick-one popup anchored at the clicked cell. sections = list of
+-- { title?, options = {{value, text}...}, get, set }; get() returns the
+-- current value (nil = mixed, nothing ticked), set(v) writes the choice
+local pickerMenu
+local function ShowPickerMenu(anchor, sections)
+    pickerMenu = pickerMenu or CreateFrame("Frame", "UnbuffedPickerMenu", UIParent, "UIDropDownMenuTemplate")
+    UIDropDownMenu_Initialize(pickerMenu, function()
+        for _, sec in ipairs(sections) do
+            if sec.title then
+                local info = UIDropDownMenu_CreateInfo()
+                info.isTitle = true
+                info.notCheckable = true
+                info.text = sec.title
+                UIDropDownMenu_AddButton(info)
+            end
+            local current = sec.get()
+            for _, opt in ipairs(sec.options) do
+                local info = UIDropDownMenu_CreateInfo()
+                info.text = opt.text
+                info.checked = (current == opt.value)
+                info.func = function()
+                    sec.set(opt.value)
+                    ns.RefreshTracker()
+                    RefreshWindow()
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+        end
+    end, "MENU")
+    ToggleDropDownMenu(1, nil, pickerMenu, anchor, 0, 0)
+end
+
+local function ShowBounceMenu(anchor, get, set)
+    ShowPickerMenu(anchor, { { options = BOUNCE_OPTIONS, get = get, set = set } })
+end
+
+local function ShowCombatMenu(anchor, getWhen, setWhen, getWhere, setWhere)
+    ShowPickerMenu(anchor, {
+        { title = L["Check when"], options = COMBAT_OPTIONS, get = getWhen, set = setWhen },
+        { title = L["Check where"], options = WHERE_OPTIONS, get = getWhere, set = setWhere },
+    })
+end
 
 local function DurationHint(entry)
     local dur = ns.ClassDB().durCache[entry.key] or entry.dur
@@ -143,31 +221,29 @@ local function CreateRow(index)
     end)
     row.group:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    row.bounce = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
-    row.bounce:SetSize(24, 24)
+    row.bounce = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.bounce:SetSize(54, 20)
     row.bounce:SetPoint("LEFT", COL_BOUNCE, 0)
     row.bounce:SetScript("OnClick", function(self)
-        local cfg = ns.GetEntryConfig(row.entry.key)
-        cfg.bounce = self:GetChecked() and true or false
-        ns.RefreshTracker()
+        ShowBounceMenu(self,
+            function() return NormalizeBounce(ns.GetEntryConfig(row.entry.key).bounce) end,
+            function(v) ns.GetEntryConfig(row.entry.key).bounce = v end)
     end)
-    AddTip(row.bounce, L["Bounce"], L["Make this buff's icon jump for attention."])
+    AddTip(row.bounce, L["Bounce"],
+        L["How this buff's icon jumps for attention: constantly, a few bounces every 15 seconds, or not at all."])
 
     row.combat = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.combat:SetSize(98, 20)
+    row.combat:SetSize(118, 20)
     row.combat:SetPoint("LEFT", COL_COMBAT, 0)
     row.combat:SetScript("OnClick", function(self)
-        local cfg = ns.GetEntryConfig(row.entry.key)
-        local nextIdx = 1
-        for i, mode in ipairs(COMBAT_ORDER) do
-            if mode == cfg.combat then nextIdx = (i % #COMBAT_ORDER) + 1 end
-        end
-        cfg.combat = COMBAT_ORDER[nextIdx]
-        self:SetText(COMBAT_LABEL[cfg.combat])
-        ns.RefreshTracker()
+        ShowCombatMenu(self,
+            function() return ns.GetEntryConfig(row.entry.key).combat or "always" end,
+            function(v) ns.GetEntryConfig(row.entry.key).combat = v end,
+            function() return NormalizeWhere(ns.GetEntryConfig(row.entry.key).where) end,
+            function(v) ns.GetEntryConfig(row.entry.key).where = v end)
     end)
-    AddTip(row.combat, L["Check when"],
-        L["When this buff is watched. Click cycles: Always / In combat / Out of combat."])
+    AddTip(row.combat, L["Check when & where"],
+        L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near, group bars: the member; your own buffs on yourself always count)."])
 
     row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
     row.warn:SetSize(38, 20)
@@ -255,23 +331,23 @@ local function GetHeader(index)
         h.checkLabel = h:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
         h.checkLabel:SetPoint("LEFT", h.check, "RIGHT", 0, 0)
         -- section-wide bounce master, exactly on the Bounce column
-        h.bounceAll = CreateFrame("CheckButton", nil, h, "UICheckButtonTemplate")
-        h.bounceAll:SetSize(24, 24)
+        h.bounceAll = CreateFrame("Button", nil, h, "UIPanelButtonTemplate")
+        h.bounceAll:SetSize(54, 20)
         h.bounceAll:SetPoint("LEFT", COL_BOUNCE, 0)
         h.bounceAll:SetScript("OnClick", function(self)
-            if h.onBounceAll then h.onBounceAll(self:GetChecked() and true or false) end
+            if h.onBounceAll then h.onBounceAll(self) end
         end)
-        AddTip(h.bounceAll, L["Bounce all"],
-            L["Toggle the bounce animation for every buff in this section."])
-        -- section-wide combat-mode master, aligned with the column
+        AddTip(h.bounceAll, L["Bounce (whole section)"],
+            L["Shows the section's common bounce mode, or Mixed. Pick a mode to apply it to every buff in this section."])
+        -- section-wide when/where master, aligned with the column
         h.combat = CreateFrame("Button", nil, h, "UIPanelButtonTemplate")
-        h.combat:SetSize(98, 20)
+        h.combat:SetSize(118, 20)
         h.combat:SetPoint("LEFT", COL_COMBAT, 0)
-        h.combat:SetScript("OnClick", function()
-            if h.onCombat then h.onCombat() end
+        h.combat:SetScript("OnClick", function(self)
+            if h.onCombat then h.onCombat(self) end
         end)
-        AddTip(h.combat, L["Check when (whole section)"],
-            L["Shows the section's common mode, or Mixed. Click applies the next mode to every buff in this section."])
+        AddTip(h.combat, L["Check when & where (whole section)"],
+            L["Shows the section's common rule, or Mixed. Pick an option to apply it to every buff in this section."])
         headers[index] = h
     end
     return h
@@ -412,8 +488,8 @@ local function FillRow(row, entry, isForeign)
     end
     row.text:SetText(text)
     row.track:SetChecked(ns.IsTracked(entry, cfg))
-    row.bounce:SetChecked(cfg.bounce)
-    row.combat:SetText(COMBAT_LABEL[cfg.combat] or COMBAT_LABEL.always)
+    row.bounce:SetText(BOUNCE_LABEL[NormalizeBounce(cfg.bounce)])
+    row.combat:SetText(CombatButtonText(cfg.combat, cfg.where))
     UpdateWarnBox(row.warn, entry, cfg)
     -- toggles without a duration can never "expire" - grey the field out
     local hasDur = (ns.ClassDB().durCache[entry.key] or entry.dur) > 0
@@ -529,44 +605,70 @@ RefreshWindow = function()
                 h.checkLabel:Hide()
             end
             if item.sectionEntries then
-                -- bounce master mirrors the section's bounce column
-                local allB = #item.sectionEntries > 0
+                -- bounce master mirrors the section's bounce column:
+                -- common mode (or "Mixed"), click opens the mode picker
+                local uniformB, mixedB
                 for _, e in ipairs(item.sectionEntries) do
-                    if not ns.GetEntryConfig(e.key).bounce then allB = false end
-                end
-                h.bounceAll:SetChecked(allB)
-                h.onBounceAll = function(checked)
-                    for _, e in ipairs(item.sectionEntries) do
-                        ns.GetEntryConfig(e.key).bounce = checked
+                    local v = NormalizeBounce(ns.GetEntryConfig(e.key).bounce)
+                    if uniformB == nil and not mixedB then
+                        uniformB = v
+                    elseif uniformB ~= v then
+                        mixedB = true
                     end
-                    ns.RefreshTracker()
-                    RefreshWindow()
+                end
+                h.bounceAll:SetText(mixedB and L["Mixed"] or BOUNCE_LABEL[uniformB] or BOUNCE_LABEL[true])
+                h.onBounceAll = function(anchor)
+                    ShowBounceMenu(anchor,
+                        function()
+                            if mixedB then return nil end
+                            return uniformB
+                        end,
+                        function(v)
+                            for _, e in ipairs(item.sectionEntries) do
+                                ns.GetEntryConfig(e.key).bounce = v
+                            end
+                        end)
                 end
                 h.bounceAll:Show()
-                -- combat-mode master: shows the section's common mode (or
-                -- "Mixed"); clicking cycles and applies to every row
-                local uniform, mixed
+                -- when/where master: shows the section's common rule (or
+                -- "Mixed"); the picker applies the choice to every row
+                local uniW, mixW, uniWh, mixWh
                 for _, e in ipairs(item.sectionEntries) do
-                    local v = ns.GetEntryConfig(e.key).combat or "always"
-                    if uniform == nil then
-                        uniform = v
-                    elseif uniform ~= v then
-                        mixed = true
+                    local cfg = ns.GetEntryConfig(e.key)
+                    local w = cfg.combat or "always"
+                    if uniW == nil and not mixW then
+                        uniW = w
+                    elseif uniW ~= w then
+                        mixW = true
+                    end
+                    local wh = NormalizeWhere(cfg.where)
+                    if uniWh == nil and not mixWh then
+                        uniWh = wh
+                    elseif uniWh ~= wh then
+                        mixWh = true
                     end
                 end
-                h.combat:SetText(mixed and L["Mixed"] or (COMBAT_LABEL[uniform] or COMBAT_LABEL.always))
-                h.onCombat = function()
-                    local nextMode = "always"
-                    if not mixed and uniform then
-                        for i, m in ipairs(COMBAT_ORDER) do
-                            if m == uniform then nextMode = COMBAT_ORDER[(i % #COMBAT_ORDER) + 1] end
-                        end
-                    end
-                    for _, e in ipairs(item.sectionEntries) do
-                        ns.GetEntryConfig(e.key).combat = nextMode
-                    end
-                    ns.RefreshTracker()
-                    RefreshWindow()
+                h.combat:SetText((mixW or mixWh) and L["Mixed"] or CombatButtonText(uniW, uniWh))
+                h.onCombat = function(anchor)
+                    ShowCombatMenu(anchor,
+                        function()
+                            if mixW then return nil end
+                            return uniW
+                        end,
+                        function(v)
+                            for _, e in ipairs(item.sectionEntries) do
+                                ns.GetEntryConfig(e.key).combat = v
+                            end
+                        end,
+                        function()
+                            if mixWh then return nil end
+                            return uniWh
+                        end,
+                        function(v)
+                            for _, e in ipairs(item.sectionEntries) do
+                                ns.GetEntryConfig(e.key).where = v
+                            end
+                        end)
                 end
                 h.combat:Show()
             else
@@ -942,7 +1044,7 @@ local function BuildWindow()
 
     local hdrCombat = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -238)
-    hdrCombat:SetText(L["Check when"])
+    hdrCombat:SetText(L["Check when & where"])
 
     local hdrWarn = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -238)

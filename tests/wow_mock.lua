@@ -75,6 +75,8 @@ return function()
         faction = "Alliance",
         now = 1000,
         combat = false,
+        inInstance = false,
+        unitRange = {},   -- ["party1"] = false: member out of range (default in)
     }
     M.__chat = {}         -- SendChatMessage capture: { {msg, channel}, ... }
 
@@ -132,6 +134,15 @@ return function()
     end
     M.InCombatLockdown = function() return M.state.combat end
     M.GetTime = function() return M.state.now end
+    M.IsInInstance = function()
+        if M.state.inInstance then return true, "party" end
+        return false, "none"
+    end
+    M.UnitInRange = function(unit)
+        local r = M.state.unitRange
+        if r and r[unit] ~= nil then return r[unit] and true or false, true end
+        return true, true
+    end
 
     M.GetNumSpellTabs = function() return 1 end
     M.GetSpellTabInfo = function() return "Tab", "icon", 0, #M.state.spellbook end

@@ -116,6 +116,47 @@ test("combat filter gates visibility", function()
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "nocombat shows out of combat")
 end)
 
+test("where=instance gates visibility to instances", function()
+    local b = druidBoot()
+    track(b, 1126, { where = "instance" })
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "open world -> hidden")
+    b.m.state.inInstance = true
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "instance -> shown")
+
+    -- own self-buff with "range": no range concept -> always checked
+    track(b, 1126, { where = "range" })
+    b.m.state.inInstance = false
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "range rule passes own self-buffs")
+end)
+
+test("where=range gates incoming buffs by provider range", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.party = { "MAGE" }
+    end)
+    track(b, 1459, { where = "range" })
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "mage in range -> nag")
+    b.m.state.unitRange.party1 = false
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "mage out of range in open world -> quiet")
+    b.m.state.inInstance = true
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "instance -> range ignored")
+end)
+
+test("where=range gates group bars by member range", function()
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR" }
+    end)
+    track(b, 1126, { where = "range" })
+    local members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#(members[1].list), 1, "member in range -> bar entry")
+    b.m.state.unitRange.party1 = false
+    members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#(members[1].list), 0, "member out of range in open world -> none")
+    b.m.state.inInstance = true
+    members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#(members[1].list), 1, "instance -> range ignored")
+end)
+
 test("observed aura duration heals the data (durCache)", function()
     local b = druidBoot()
     track(b, 1126)

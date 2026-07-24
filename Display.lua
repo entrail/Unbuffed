@@ -157,21 +157,52 @@ end
 -- unlike an AnimationGroup with BOUNCE looping, never flickers at the
 -- reversal point (live-client glitch found 2026-07-23)
 local BOUNCE_PERIOD = 0.7
+local PULSE_INTERVAL = 15 -- "pulse" mode: a short bounce burst, then this long at rest
+local PULSE_BOUNCES = 3   -- arcs per burst
+
+-- pulse mode shares ONE timer across every pulsing icon (container icons
+-- and group bars alike): the epoch starts when the first pulsing icon
+-- appears - that one still bursts immediately - and every icon that shows
+-- up later joins the same rhythm instead of starting its own clock. The
+-- epoch dies with the last pulsing icon.
+local pulsing, pulseEpoch = {}, nil
 
 local function BounceUpdater(slot)
-    local t = (GetTime() - (slot.bounceStart or 0)) % BOUNCE_PERIOD
+    local t
+    if slot.bounceMode == "pulse" then
+        -- a burst of arcs at the start of every interval; flat the rest
+        t = (GetTime() - (pulseEpoch or 0)) % PULSE_INTERVAL
+        if t >= BOUNCE_PERIOD * PULSE_BOUNCES then
+            slot.art:SetPoint("BOTTOM", slot, "BOTTOM", 0, 0)
+            return
+        end
+    else
+        t = (GetTime() - (slot.bounceStart or 0)) % BOUNCE_PERIOD
+    end
     local y = (slot.bounceHeight or 0) * math.abs(math.sin(t * math.pi / BOUNCE_PERIOD))
     slot.art:SetPoint("BOTTOM", slot, "BOTTOM", 0, y)
 end
 
-local function SetBouncing(slot, height, bouncing)
-    if bouncing then
+-- mode: true = bounce constantly, "pulse" = PULSE_BOUNCES arcs every
+-- PULSE_INTERVAL seconds on the shared timer, false/nil = still.
+-- Takes cfg.bounce verbatim.
+local function SetBouncing(slot, height, mode)
+    if mode == "pulse" then
+        if not next(pulsing) then pulseEpoch = GetTime() end
+        pulsing[slot] = true
+    else
+        pulsing[slot] = nil
+        if not next(pulsing) then pulseEpoch = nil end
+    end
+    if mode then
         slot.bounceStart = slot.bounceStart or GetTime()
         slot.bounceHeight = height
+        slot.bounceMode = mode
         slot:SetScript("OnUpdate", BounceUpdater)
     else
         slot:SetScript("OnUpdate", nil)
         slot.bounceStart = nil
+        slot.bounceMode = nil
         slot.art:SetPoint("BOTTOM", slot, "BOTTOM", 0, 0)
     end
 end

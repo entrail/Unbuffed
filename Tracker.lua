@@ -25,8 +25,9 @@ ns.testModeGroup = false -- preview: group bars (dummy members)
 
 -- "no setup needed": tracking and the group flag default ON (nil = on,
 -- explicit false = the user unticked). Bounce defaults on too.
+-- where = "any" | "instance" | "range" - see WhereAllows below.
 local function NewCfg()
-    return { bounce = true, combat = "always", warn = nil }
+    return { bounce = true, combat = "always", where = "any", warn = nil }
 end
 
 -- Mutex pairs (Dampen/Amplify) are the one exception to default-on:
@@ -396,6 +397,48 @@ local function CombatAllows(cfg)
     return true
 end
 
+-- "Check where" rule (cfg.where, nil = "any"):
+--   "any"      check everywhere (default)
+--   "instance" only while inside an instance
+--   "range"    inside instances always; in the open world only while the
+--              relevant unit is within ~40 yd - the member unit for group
+--              bars, any capable provider member for incoming buffs. Own
+--              self-buffs have no range concept and always pass.
+local function InInstance()
+    if not IsInInstance then return false end
+    return IsInInstance() and true or false
+end
+
+-- fail open: when range cannot be determined, do not suppress the warning
+local function UnitNearby(unit)
+    if not UnitInRange then return true end
+    local inRange, checked = UnitInRange(unit)
+    if checked == false then return true end
+    return inRange and true or false
+end
+
+local function ProviderInRange(entry)
+    for i = 1, 4 do
+        local u = "party" .. i
+        if UnitExists(u) then
+            local _, token = UnitClass(u)
+            if token == entry.provider and UnitNearby(u) then return true end
+        end
+    end
+    return false
+end
+
+local function WhereAllows(cfg, entry, unit)
+    local mode = cfg.where or "any"
+    if mode == "any" then return true end
+    if mode == "instance" then return InInstance() end
+    -- "range"
+    if InInstance() then return true end
+    if unit then return UnitNearby(unit) end
+    if entry.foreign then return ProviderInRange(entry) end
+    return true
+end
+
 -- one entry against the aura snapshot -> state, remaining, activeLineID.
 -- passive = true skips the durCache/lastActive writes (used for OTHER
 -- units' auras, which must not pollute the player's own memory)
@@ -464,6 +507,7 @@ local function PoolMissingAllowance(entries, auras, isForeign)
             if entry and budget > 0 then
                 local cfg = ns.GetEntryConfig(key)
                 local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
+                    and WhereAllows(cfg, entry)
                 if isForeign then
                     eligible = eligible and not ns.dismissed[key]
                         and ns.ProviderAvailable(entry)
@@ -485,6 +529,7 @@ local function EvalList(visible, entries, auras, isForeign)
     for _, entry in ipairs(entries) do
         local cfg = ns.GetEntryConfig(entry.key)
         local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
+            and WhereAllows(cfg, entry)
         if isForeign then
             -- armed only while someone of the providing class is in the
             -- party AND high enough level to plausibly know the buff
@@ -593,6 +638,7 @@ function ns.ComputeGroupVisible(now)
             for _, entry in ipairs(ns.entries) do
                 local cfg = ns.GetEntryConfig(entry.key)
                 if ns.IsTracked(entry, cfg) and cfg.group ~= false and entry.others and CombatAllows(cfg)
+                    and WhereAllows(cfg, entry, unit)
                     and ns.TargetAllowed(entry, cfg, mClass) then
                     local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras, true)
                     if state ~= "ok" then
