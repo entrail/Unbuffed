@@ -17,6 +17,11 @@ ns.ATTACH_DEFAULT_X, ns.ATTACH_DEFAULT_Y = 92, -22
 
 local defaults = {
     askMessage = ns.DEFAULT_ASK,
+    -- US-57: what the bars may do WHILE FIGHTING. Both default ON - topping
+    -- yourself up mid-pull is half the point of a clickable bar - and exist
+    -- for people who would rather not risk a misclick while tanking.
+    combatCast = true,    -- click an icon to cast in combat
+    combatDismiss = true, -- right-click dismiss menu in combat
     container = {
         point = "CENTER", x = 0, y = -120, -- anchor relative to UIParent center
         grow = "RIGHT",                    -- RIGHT / LEFT / UP / DOWN
@@ -75,6 +80,19 @@ function ns.Safecall(fn, ...)
         print("|cffff5555Unbuffed error:|r " .. tostring(err))
     end
     return ok
+end
+
+-- US-57 combat click rules. nil = on, so saves from before the options
+-- existed keep the permissive default.
+function ns.CombatCastAllowed() return ns.db.combatCast ~= false end
+function ns.CombatDismissAllowed() return ns.db.combatDismiss ~= false end
+
+-- ... and whether a click may do it RIGHT NOW
+function ns.CastAllowedNow()
+    return ns.CombatCastAllowed() or not InCombatLockdown()
+end
+function ns.DismissAllowedNow()
+    return ns.CombatDismissAllowed() or not InCombatLockdown()
 end
 
 -- class-scoped config access (settings shared by all characters of a class)

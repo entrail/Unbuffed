@@ -725,7 +725,7 @@ end
 
 local function BuildWindow()
     window = CreateFrame("Frame", "UnbuffedFrame", UIParent, "BasicFrameTemplateWithInset")
-    window:SetSize(625, 662)
+    window:SetSize(625, 686)
     window:SetPoint("CENTER")
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -945,28 +945,66 @@ local function BuildWindow()
     window.gbDummy = gbDummy
     AddTip(gbDummy, L["Dummy frames"], L["Show fake party frames as positioning targets. They copy your real party-frame layout once it has been seen (grouped or Edit Mode open)."])
 
+    -- US-57: what the bars may do while you are FIGHTING. Both on by
+    -- default - topping yourself up mid-pull is half the point of a
+    -- clickable bar - and here for people who would rather not risk a
+    -- misclick while tanking.
+    local sepClick = window:CreateTexture(nil, "ARTWORK")
+    sepClick:SetPoint("TOPLEFT", 12, -158)
+    sepClick:SetPoint("TOPRIGHT", -12, -158)
+    sepClick:SetHeight(1)
+    sepClick:SetColorTexture(1, 1, 1, 0.18)
+
+    local clickLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    clickLabel:SetPoint("TOPLEFT", 14, -168)
+    clickLabel:SetText(L["Allow in combat:"])
+
+    local ccCast = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    ccCast:SetSize(24, 24)
+    ccCast:SetPoint("LEFT", clickLabel, "RIGHT", 10, 0)
+    ccCast:SetScript("OnClick", function(self)
+        ns.db.combatCast = self:GetChecked() and true or false
+        ns.RefreshTracker() -- re-arms the overlays right away when out of combat
+    end)
+    local ccCastLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    ccCastLabel:SetPoint("LEFT", ccCast, "RIGHT", 2, 0)
+    ccCastLabel:SetText(L["Buffing"])
+    window.ccCast = ccCast
+    AddTip(ccCast, L["Buffing in combat"], L["Let the icons cast on you and on your party members while you are in combat. Untick to make the bars click-through during a fight. Changed mid-fight, it applies from the next one."])
+
+    local ccDismiss = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    ccDismiss:SetSize(24, 24)
+    ccDismiss:SetPoint("LEFT", ccCastLabel, "RIGHT", 16, 0)
+    ccDismiss:SetScript("OnClick", function(self)
+        ns.db.combatDismiss = self:GetChecked() and true or false
+    end)
+    local ccDismissLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    ccDismissLabel:SetPoint("LEFT", ccDismiss, "RIGHT", 2, 0)
+    ccDismissLabel:SetText(L["Dismissing"])
+    window.ccDismiss = ccDismiss
+    AddTip(ccDismiss, L["Dismissing in combat"], L["Let the right-click dismiss menu open on incoming-buff icons while you are in combat. Asking for a rebuff in party chat is never blocked."])
 
     -- rebuff request template (US-23), framed by separators ---------------
     local sepTop = window:CreateTexture(nil, "ARTWORK")
-    sepTop:SetPoint("TOPLEFT", 12, -170)
-    sepTop:SetPoint("TOPRIGHT", -12, -170)
+    sepTop:SetPoint("TOPLEFT", 12, -194)
+    sepTop:SetPoint("TOPRIGHT", -12, -194)
     sepTop:SetHeight(1)
     sepTop:SetColorTexture(1, 1, 1, 0.18)
 
     local askLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    askLabel:SetPoint("TOPLEFT", 14, -178)
+    askLabel:SetPoint("TOPLEFT", 14, -202)
     askLabel:SetText(L["Ask message:"])
 
     local askBox = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
     askBox:SetHeight(20)
-    askBox:SetPoint("TOPLEFT", 18, -200)
-    askBox:SetPoint("TOPRIGHT", -14, -200)
+    askBox:SetPoint("TOPLEFT", 18, -224)
+    askBox:SetPoint("TOPRIGHT", -14, -224)
     askBox:SetAutoFocus(false)
     askBox:SetMaxLetters(200)
 
     local sepBottom = window:CreateTexture(nil, "ARTWORK")
-    sepBottom:SetPoint("TOPLEFT", 12, -226)
-    sepBottom:SetPoint("TOPRIGHT", -12, -226)
+    sepBottom:SetPoint("TOPLEFT", 12, -250)
+    sepBottom:SetPoint("TOPRIGHT", -12, -250)
     sepBottom:SetHeight(1)
     sepBottom:SetColorTexture(1, 1, 1, 0.18)
     local function commitAsk()
@@ -1027,32 +1065,32 @@ local function BuildWindow()
     -- section headers instead (a global master floating between sections
     -- read as ambiguous, and its checkbox misaligned with the column)
     local hdrTrack = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrTrack:SetPoint("TOPLEFT", 16, -238)
+    hdrTrack:SetPoint("TOPLEFT", 16, -262)
     hdrTrack:SetText(L["Track"])
 
     local hdrBuff = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrBuff:SetPoint("TOPLEFT", 66, -238)
+    hdrBuff:SetPoint("TOPLEFT", 66, -262)
     hdrBuff:SetText(L["Buff"])
 
     local hdrBounce = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrBounce:SetPoint("TOPLEFT", COL_BOUNCE + 8, -238)
+    hdrBounce:SetPoint("TOPLEFT", COL_BOUNCE + 8, -262)
     hdrBounce:SetText(L["Bounce"])
 
     local hdrGroup = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrGroup:SetPoint("TOPLEFT", COL_GROUP + 12, -238)
+    hdrGroup:SetPoint("TOPLEFT", COL_GROUP + 12, -262)
     hdrGroup:SetText(L["Grp"])
 
     local hdrCombat = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -238)
+    hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -262)
     hdrCombat:SetText(L["Check when & where"])
 
     local hdrWarn = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -238)
+    hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -262)
     hdrWarn:SetText(L["Warn at (s)"])
 
     -- list ----------------------------------------------------------------
     local scroll = CreateFrame("ScrollFrame", "UnbuffedScroll", window, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 10, -254)
+    scroll:SetPoint("TOPLEFT", 10, -278)
     scroll:SetPoint("BOTTOMRIGHT", -30, 12)
 
     content = CreateFrame("Frame", nil, scroll)
@@ -1060,7 +1098,7 @@ local function BuildWindow()
     scroll:SetScrollChild(content)
 
     window.empty = window:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    window.empty:SetPoint("TOP", 0, -160)
+    window.empty:SetPoint("TOP", 0, -300)
     window.empty:SetText(L["No trackable buffs for your class."])
     window.empty:Hide()
 
@@ -1076,6 +1114,8 @@ local function BuildWindow()
             gbLinked:SetChecked(ns.db.groupBars.linked and true or false)
             gbDummy:SetChecked(ns.dummyParty and true or false)
             gbPreview:SetChecked(ns.testModeGroup and true or false)
+            ccCast:SetChecked(ns.CombatCastAllowed())
+            ccDismiss:SetChecked(ns.CombatDismissAllowed())
             RefreshWindow()
         end)
     end)

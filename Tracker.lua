@@ -651,10 +651,50 @@ function ns.ComputeGroupVisible(now)
                     end
                 end
             end
-            members[i] = { unit = unit, name = UnitName(unit), list = list }
+            members[i] = { unit = unit, name = UnitName(unit), class = mClass, list = list }
         end
     end
     return members
+end
+
+-- Click-to-buff in combat (US-57) rests on secure buttons, and those may
+-- only be created, moved and re-armed OUT of combat. So every out-of-combat
+-- pass reserves a slot for each entry that could turn into an icon later in
+-- the fight - not just the ones showing now - and Display.lua parks an armed
+-- click target on each. These lists are that reservation set: eligibility
+-- WITHOUT the aura check (which is the part that flips mid-fight).
+-- Incoming buffs are reserved too; they carry no spell (asking in party chat
+-- is plain insecure code) but must own a slot so a later icon never lands on
+-- a target armed for somebody else's buff.
+function ns.ReserveEntries()
+    local list = {}
+    for _, entry in ipairs(ns.entries) do
+        if ns.IsTracked(entry, ns.GetEntryConfig(entry.key)) then list[#list + 1] = entry end
+    end
+    if ns.ForeignEnabled() then
+        for _, entry in ipairs(ns.foreignEntries) do
+            local cfg = ns.GetEntryConfig(entry.key)
+            if ns.IsTracked(entry, cfg) and not ns.dismissed[entry.key]
+                and ns.ProviderAvailable(entry)
+                and (not entry.talent or ns.TalentBuffsEnabled()) then
+                list[#list + 1] = entry
+            end
+        end
+    end
+    return list
+end
+
+-- same idea for one party member's bar (own castable-on-others buffs only)
+function ns.GroupReserveEntries(memberClass)
+    local list = {}
+    for _, entry in ipairs(ns.entries) do
+        local cfg = ns.GetEntryConfig(entry.key)
+        if entry.others and ns.IsTracked(entry, cfg) and cfg.group ~= false
+            and ns.TargetAllowed(entry, cfg, memberClass) then
+            list[#list + 1] = entry
+        end
+    end
+    return list
 end
 
 function ns.RefreshTracker()

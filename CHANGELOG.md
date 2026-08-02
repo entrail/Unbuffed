@@ -1,5 +1,22 @@
 # Changelog
 
+## v1.2.0 (2026-08-02)
+
+- Clicking a reminder icon now buffs you (and your party members) **during
+  combat** as well, not just out of it.
+- New options under "Allow in combat": untick *Buffing* to make the bars
+  click-through during a fight, or *Dismissing* to keep the right-click
+  dismiss menu out of combat. Both are on by default. Asking for a rebuff
+  in party chat is never blocked.
+- Fixed: icons no longer got stuck on screen during a fight. Buffs you or
+  your party members received mid-combat kept showing as missing until the
+  fight ended.
+- Icons now hold their position for the duration of a fight — a buff that
+  comes back leaves its slot empty rather than making the rest of the row
+  shift under your cursor. They close ranks again when combat ends.
+- Unlocking the bars no longer fights with the click targets: while
+  unlocked, a drag always moves the bar instead of casting.
+
 ## v1.1.3 (2026-07-24)
 
 - Re-release of 1.1.2 (the 1.1.2 package never got built). No in-game

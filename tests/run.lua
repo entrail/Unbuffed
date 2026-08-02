@@ -50,6 +50,7 @@ _G.UB_TEST = {
 local SUITE_FILES = {
     "test_data.lua",
     "test_tracker.lua",
+    "test_click.lua",
 }
 for _, s in ipairs(SUITE_FILES) do
     currentSuite = s

@@ -35,14 +35,26 @@ function frameMethods.UnregisterEvent(self, e) self.__events[e] = nil end
 function frameMethods.UnregisterAllEvents(self) self.__events = {} end
 function frameMethods.SetScript(self, k, fn) self.__scripts[k] = fn end
 function frameMethods.GetScript(self, k) return self.__scripts[k] end
+-- secure buttons are configured through attributes; keeping them lets tests
+-- assert what a click would ACTUALLY cast
+function frameMethods.SetAttribute(self, k, v) self.__attr[k] = v end
+function frameMethods.GetAttribute(self, k) return self.__attr[k] end
 function frameMethods.Show(self) self.__shown = true end
 function frameMethods.Hide(self) self.__shown = false end
 function frameMethods.IsShown(self) return self.__shown end
+-- enough geometry for the secure click targets to place themselves over an
+-- icon (they refuse to arm a slot with no on-screen rect)
+function frameMethods.GetLeft(self) return self.__left or 0 end
+function frameMethods.GetBottom(self) return self.__bottom or 0 end
+function frameMethods.GetEffectiveScale() return 1 end
+-- click targets are switched on and off with EnableMouse, the one gate that
+-- still works in combat - tests read it to see what a click would hit
+function frameMethods.EnableMouse(self, on) self.__mouse = on and true or false end
 
 local function newFrame(kind, name, parent)
     local f = {
         __kind = kind, __name = name, __parent = parent, __shown = true,
-        __events = {}, __scripts = {},
+        __events = {}, __scripts = {}, __attr = {},
     }
     setmetatable(f, { __index = function(_, k)
         local m = frameMethods[k]

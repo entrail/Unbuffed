@@ -1,0 +1,209 @@
+-- Click-to-buff tests (US-57): the combat options, and what the secure click
+-- targets are actually armed with. Casting goes through SecureActionButtons,
+-- so "is this clickable right now" is two questions - does the target carry
+-- the right spell/macro (settable out of combat only), and is it switched on
+-- (EnableMouse, the one gate that still works mid-fight).
+local T = UB_TEST
+local test, assertEqual, assertTrue, assertFalse = T.test, T.assertEqual, T.assertTrue, T.assertFalse
+
+local function druidBoot(setup)
+    local b = T.boot(function(m)
+        m.state.class = "DRUID"
+        m.state.spellNames = {
+            [1126] = "Mark of the Wild",
+            [21849] = "Gift of the Wild",
+            [467] = "Thorns",
+            [16864] = "Omen of Clarity",
+        }
+        m.state.spellbook = { "Mark of the Wild", "Gift of the Wild", "Thorns", "Omen of Clarity" }
+        if setup then setup(m) end
+    end)
+    b.ns.SetTrackAll(b.ns.entries, false)
+    b.ns.SetTrackAll(b.ns.foreignEntries, false)
+    return b
+end
+
+local function track(b, key)
+    b.ns.GetEntryConfig(key).track = true
+end
+
+-- every secure click target of a kind ("spell" = own bar, "macro" = party bars)
+local function targets(b, kind)
+    local out = {}
+    for _, f in ipairs(b.m.__frames) do
+        if f.__attr and f.__attr.type == kind then out[#out + 1] = f end
+    end
+    return out
+end
+
+-- ... the ones carrying a spell/macro at all (armed, maybe not clickable) ...
+local function armed(b, kind, attr)
+    local out = {}
+    for _, f in ipairs(targets(b, kind)) do
+        if f.__attr[attr] then out[#out + 1] = f.__attr[attr] end
+    end
+    return out
+end
+
+-- ... and the ones a click would actually fire right now
+local function live(b, kind, attr)
+    local out = {}
+    for _, f in ipairs(targets(b, kind)) do
+        if f.__mouse and f.__attr[attr] then out[#out + 1] = f.__attr[attr] end
+    end
+    return out
+end
+
+test("combat click options default to allowed", function()
+    local b = druidBoot()
+    assertTrue(b.ns.CombatCastAllowed(), "buffing allowed out of the box")
+    assertTrue(b.ns.CombatDismissAllowed(), "dismissing allowed out of the box")
+    b.m.state.combat = true
+    assertTrue(b.ns.CastAllowedNow(), "and that includes mid-fight")
+    assertTrue(b.ns.DismissAllowedNow())
+end)
+
+test("opting out gates clicks in combat only", function()
+    local b = druidBoot()
+    b.ns.db.combatCast = false
+    b.ns.db.combatDismiss = false
+    assertTrue(b.ns.CastAllowedNow(), "out of combat is never gated")
+    assertTrue(b.ns.DismissAllowedNow(), "out of combat is never gated")
+    b.m.state.combat = true
+    assertFalse(b.ns.CastAllowedNow(), "gated in combat")
+    assertFalse(b.ns.DismissAllowedNow(), "gated in combat")
+end)
+
+test("click targets never sit inside the icons they cover", function()
+    -- the whole point of the layout: a SecureActionButton makes its parent
+    -- chain protected, and a protected parent cannot be hidden in combat -
+    -- which used to leave icons of buffs you had just been given on screen
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR" }
+        m.state.partyNames = { "Tanky" }
+    end)
+    b.ns.SetTrackAll(b.ns.entries, true)
+    b.ns.RefreshTracker()
+    local all = {}
+    for _, t in ipairs(targets(b, "spell")) do all[#all + 1] = t end
+    for _, t in ipairs(targets(b, "macro")) do all[#all + 1] = t end
+    assertTrue(#all > 0, "there are targets to check")
+    for _, t in ipairs(all) do
+        local p = t.__parent
+        assertEqual(p and p.__name, "UnbuffedSecureLayer", "target parked in the secure layer")
+        assertEqual(p.__parent and p.__parent.__name, "UIParent", "which hangs off UIParent alone")
+    end
+end)
+
+test("a buff landing mid-fight clears its icon", function()
+    -- the regression this layout exists for
+    local b = druidBoot()
+    track(b, 1126)
+    b.m.state.combat = true
+    b.ns.RefreshTracker()
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "missing mid-fight -> one icon")
+
+    b.m.state.buffs = {
+        { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
+    }
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "buffed -> nothing to show")
+    local checked = 0
+    for _, f in ipairs(b.m.__frames) do
+        if f.__parent and f.__parent.__name == "UnbuffedContainer" then
+            checked = checked + 1
+            assertFalse(f.__shown, "and the icon is gone, combat or not")
+        end
+    end
+    assertTrue(checked > 1, "there were icons to hide")
+end)
+
+test("own icon stays armed through a fight, and the option gates it live", function()
+    local b = druidBoot()
+    track(b, 1126)
+    b.ns.RefreshTracker()
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "out of combat: clickable, armed with the missing buff")
+
+    b.m.state.combat = true
+    b.m.Fire("PLAYER_REGEN_DISABLED")
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "in combat: still clickable (the whole point of US-57)")
+
+    b.ns.db.combatCast = false
+    b.ns.RefreshTracker()
+    assertEqual(#live(b, "spell", "spell"), 0, "opted out mid-fight: switched off at once")
+    assertEqual(#armed(b, "spell", "spell"), 1, "the spell itself cannot be cleared in combat")
+
+    b.m.state.combat = false
+    b.m.Fire("PLAYER_REGEN_ENABLED")
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "opting out never touches out-of-combat clicks")
+end)
+
+test("party bar icon casts on its own member, gated the same way", function()
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR" }
+        m.state.partyNames = { "Tanky" }
+    end)
+    track(b, 1126)
+    b.ns.RefreshTracker()
+    local macros = live(b, "macro", "macrotext")
+    assertEqual(#macros, 1, "one clickable party icon")
+    assertTrue(macros[1]:find("@party1", 1, true), "hard-targeted at the member")
+    assertTrue(macros[1]:find("Mark of the Wild", 1, true), "single-target line")
+
+    b.m.state.combat = true
+    b.ns.RefreshTracker()
+    assertEqual(#live(b, "macro", "macrotext"), 1, "still castable in combat")
+
+    b.ns.db.combatCast = false
+    b.ns.RefreshTracker()
+    assertEqual(#live(b, "macro", "macrotext"), 0, "opted out: switched off")
+end)
+
+test("targets are armed and waiting before the buff goes missing", function()
+    -- the fix hinges on this: a secure button can neither be created NOR
+    -- re-armed in combat, so every buff that could drop mid-fight needs a
+    -- slot of its own, armed while we were still out of combat
+    local b = druidBoot()
+    b.ns.SetTrackAll(b.ns.entries, true)
+    b.m.state.buffs = {
+        { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
+        { name = "Thorns", duration = 600, expirationTime = b.m.state.now + 500 },
+        { name = "Omen of Clarity", duration = 1800, expirationTime = b.m.state.now + 1700 },
+    }
+    b.ns.RefreshTracker()
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "fully buffed -> no icons")
+    assertEqual(#armed(b, "spell", "spell"), 3, "all three reserved and armed anyway")
+    assertEqual(#live(b, "spell", "spell"), 0, "but nothing is clickable yet")
+
+    -- MotW drops mid-fight: the waiting target picks up the clicks
+    b.m.state.combat = true
+    b.m.state.buffs = { b.m.state.buffs[2], b.m.state.buffs[3] }
+    b.ns.RefreshTracker()
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "clickable the moment it goes missing")
+end)
+
+test("a fight freezes slots, so an icon never drifts off its target", function()
+    local b = druidBoot()
+    b.ns.SetTrackAll(b.ns.entries, true)
+    b.ns.RefreshTracker()
+    local plan = b.ns.slotPlan
+    local thorns = plan[467]
+    assertTrue(thorns and thorns > 1, "Thorns sits behind Mark of the Wild")
+
+    -- MotW comes in mid-fight: out of combat Thorns would slide forward,
+    -- in combat it has to stay put - its click target cannot follow it
+    b.m.state.combat = true
+    b.m.state.buffs = {
+        { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
+    }
+    b.ns.RefreshTracker()
+    assertEqual(b.ns.slotPlan[467], thorns, "slot assignment frozen for the fight")
+
+    b.m.state.combat = false
+    b.m.Fire("PLAYER_REGEN_ENABLED")
+    assertTrue(b.ns.slotPlan[467] < thorns, "and it compacts again once the fight ends")
+end)

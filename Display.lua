@@ -8,7 +8,7 @@ local L = ns.L
 -- every grow direction (vertical growth widens the stride, see Stride()).
 
 local container, overlay
-local icons = {}
+local icons, iconCount = {}, 0
 local lastAsk = 0 -- throttle for the party-chat rebuff request
 
 local BOUNCE_FACTOR = 0.35 -- bounce height relative to icon size
@@ -128,13 +128,14 @@ end
 -- icons
 ------------------------------------------------------------------------
 
--- shared by the insecure slot handler (combat) and the secure overlay's
--- PostClick (out of combat): foreign icons ask/menu, own icons cast via
--- the overlay's secure attributes instead
+-- shared by the icon's own mouse handler and the click target's PostClick:
+-- foreign icons ask/menu, own icons cast through the target's secure
+-- attributes instead
 local function HandleIconClick(slot, button)
     if not slot.foreign or not slot.buffName then return end
     if button == "RightButton" then
-        ns.ShowForeignIconMenu(slot)
+        -- dismissing is a config change; the option can hold it out of a fight
+        if ns.DismissAllowedNow() then ns.ShowForeignIconMenu(slot) end
         return
     end
     -- left click: ask the party for a rebuff
@@ -222,6 +223,7 @@ end
 -- right-click menu on incoming-buff icons: mute options for lazy groups
 local menuFrame
 function ns.ShowForeignIconMenu(slot)
+    if not ns.DismissAllowedNow() then return end
     menuFrame = menuFrame or CreateFrame("Frame", "UnbuffedIconMenu", UIParent, "UIDropDownMenuTemplate")
     local entryKey, buffName, provider = slot.entryKey, slot.buffName, slot.provider
     UIDropDownMenu_Initialize(menuFrame, function()
@@ -279,6 +281,21 @@ function ns.ShowForeignIconMenu(slot)
     ToggleDropDownMenu(1, nil, menuFrame, "cursor", 0, 0)
 end
 
+-- the click hints under a tooltip; "(out of combat)" only shows up when
+-- the matching combat option is actually off (US-57)
+local function AddClickHints(slot)
+    if slot.foreign then
+        GameTooltip:AddLine(L["Click: ask for this buff in party chat"], 0.6, 0.9, 0.6)
+        GameTooltip:AddLine(ns.CombatDismissAllowed()
+            and L["Right-click: dismiss options"]
+            or L["Right-click: dismiss options (out of combat)"], 0.6, 0.9, 0.6)
+    else
+        GameTooltip:AddLine(ns.CombatCastAllowed()
+            and L["Click: cast it on yourself"]
+            or L["Click: cast it on yourself (out of combat)"], 0.6, 0.9, 0.6)
+    end
+end
+
 local function CreateIcon(index)
     local slot = CreateFrame("Frame", nil, container)
 
@@ -318,10 +335,7 @@ local function CreateIcon(index)
         if self.spellID then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetSpellByID(self.spellID)
-            if self.foreign then
-                GameTooltip:AddLine(L["Click: ask for this buff in party chat"], 0.6, 0.9, 0.6)
-                GameTooltip:AddLine(L["Right-click: dismiss options"], 0.6, 0.9, 0.6)
-            end
+            AddClickHints(self)
             GameTooltip:Show()
         end
     end)
@@ -330,46 +344,126 @@ local function CreateIcon(index)
         HandleIconClick(self, button)
     end)
 
+    -- reserved slots must not flash: UpdateDisplay shows every slot it fills
+    slot:Hide()
     icons[index] = slot
+    if index > iconCount then iconCount = index end
     return slot
 end
 
--- US-52 (own buffs): a SecureActionButton overlay casts the shown buff on
--- yourself. Secure frames cannot be touched in combat, so: created and
--- configured OUT of combat only, and a visibility state driver hides the
--- overlay during combat entirely (stale attributes can never miscast; in
--- combat the insecure slot handler below it takes over the clicks).
-local function EnsureOverlay(slot)
-    if slot.secure then return slot.secure end
-    if InCombatLockdown() then return nil end
-    local b = CreateFrame("Button", nil, slot.art, "SecureActionButtonTemplate")
-    b:SetAllPoints(slot.art)
-    b:RegisterForClicks("AnyUp")
-    b:SetAttribute("type", "spell")
-    b:SetAttribute("unit", "player") -- always buff MYSELF, not my target
-    if RegisterStateDriver then
+-- icons stay a contiguous 1..n array (SyncTargets indexes straight into it)
+local function IconAt(index)
+    for i = iconCount + 1, index do CreateIcon(i) end
+    return icons[index]
+end
+
+------------------------------------------------------------------------
+-- secure click targets
+------------------------------------------------------------------------
+
+-- A SecureActionButton makes its whole parent chain - and everything it is
+-- anchored to - protected, and a protected frame may not be shown, hidden or
+-- moved during combat. Buttons parented to the icons therefore froze the
+-- entire display mid-fight: buffs you were given never cleared their icon,
+-- because Hide() was silently blocked (live bug, 2026-08-02).
+--
+-- So the buttons live in their OWN top-level layer instead - invisible touch
+-- targets floating over the icons at absolute screen coordinates, never
+-- parented or anchored to anything of ours. The art underneath stays fully
+-- insecure and updates freely in combat.
+--
+-- The price is that a target may only be created, moved and re-armed out of
+-- combat, so slot -> spell assignments freeze for the duration of a fight
+-- (see AssignSlots and the reservation pass in SyncTargets).
+local secureLayer
+local function SecureLayer()
+    if secureLayer then return secureLayer end
+    secureLayer = CreateFrame("Frame", "UnbuffedSecureLayer", UIParent)
+    secureLayer:SetAllPoints(UIParent)
+    secureLayer:SetFrameStrata("HIGH") -- above the icons it covers
+    return secureLayer
+end
+ns.SecureLayer = SecureLayer
+
+-- Park a target over an icon slot. The target also covers the space the
+-- bounce animation reaches, so a bouncing icon never lifts itself out of its
+-- own click area. Returns false when the slot has no on-screen rect yet.
+function ns.PlaceSecureTarget(t, slot, size)
+    if not (secureLayer and slot.GetLeft) then return false end
+    local left, bottom = slot:GetLeft(), slot:GetBottom()
+    if not (left and bottom) then return false end
+    local s = (slot:GetEffectiveScale() or 1) / (secureLayer:GetEffectiveScale() or 1)
+    t:ClearAllPoints()
+    t:SetPoint("BOTTOMLEFT", secureLayer, "BOTTOMLEFT", left * s, bottom * s)
+    t:SetSize(size * s, size * (1 + BOUNCE_FACTOR) * s)
+    return true
+end
+
+-- "Buffing in combat" off installs the [combat] hide driver, so the target
+-- is simply not there during a fight and the insecure icon underneath takes
+-- the clicks instead (which is how asking for an incoming buff keeps working
+-- either way). Swapping the driver is itself protected, hence out of combat
+-- only; ns.SetTargetActive covers the option being flipped mid-fight.
+-- Shared with GroupBars.lua, which has the same lifecycle.
+function ns.ApplyOverlayVisibility(b)
+    local allow = ns.CombatCastAllowed()
+    if b.allowCombat == allow then return end
+    if InCombatLockdown() then return end -- driver swap = protected show/hide
+    b.allowCombat = allow
+    if not RegisterStateDriver then return end
+    if allow then
+        if UnregisterStateDriver then UnregisterStateDriver(b, "visibility") end
+        b:Show()
+    else
         RegisterStateDriver(b, "visibility", "[combat] hide; show")
     end
-    b:SetScript("PostClick", function(_, button)
-        HandleIconClick(slot, button) -- foreign ask/menu path
+end
+
+-- Whether a target takes clicks at all. EnableMouse is NOT a protected
+-- method, so this still works mid-fight - it is what keeps a target parked
+-- over a slot whose icon just went away from swallowing clicks, and what
+-- makes "buffing in combat" off bite immediately when it is unticked during
+-- a fight (the visibility driver above cannot be swapped until it ends).
+-- While unlocked every target steps aside, so a drag grabs the bar and not
+-- a cast. Shared with GroupBars.lua.
+function ns.SetTargetActive(t, active)
+    active = active and t.placed and not ns.unlocked and true or false
+    if t.active == active then return end
+    t.active = active
+    t:EnableMouse(active)
+end
+
+local targets = {} -- [slot index] = secure click target
+
+local function EnsureTarget(index)
+    local t = targets[index]
+    if t then return t end
+    if InCombatLockdown() then return nil end -- creation is protected
+    t = CreateFrame("Button", nil, SecureLayer(), "SecureActionButtonTemplate")
+    t:RegisterForClicks("AnyUp")
+    t:SetAttribute("type", "spell")
+    t:SetAttribute("unit", "player") -- always buff MYSELF, not my target
+    t:EnableMouse(false)             -- armed and switched on by SyncTargets
+    t:SetScript("PostClick", function(self, button)
+        if self.slot then HandleIconClick(self.slot, button) end -- foreign ask/menu
     end)
-    b:SetScript("OnEnter", function(self)
-        if slot.spellID then
+    t:SetScript("OnEnter", function(self)
+        local slot = self.slot
+        if slot and slot.spellID then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetSpellByID(slot.spellID)
-            if slot.foreign then
-                GameTooltip:AddLine(L["Click: ask for this buff in party chat"], 0.6, 0.9, 0.6)
-                GameTooltip:AddLine(L["Right-click: dismiss options"], 0.6, 0.9, 0.6)
-            else
-                GameTooltip:AddLine(L["Click: cast it on yourself (out of combat)"], 0.6, 0.9, 0.6)
-            end
+            AddClickHints(slot)
             GameTooltip:Show()
         end
     end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    slot.secure = b
-    return b
+    t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    targets[index] = t
+    ns.ApplyOverlayVisibility(t)
+    return t
 end
+
+-- upper bound on slots (icons + reservations) we are willing to build
+local MAX_PREWARM = 40
 
 local function PositionIcon(slot, index)
     local c = ns.db.container
@@ -387,45 +481,136 @@ local function PositionIcon(slot, index)
     end
 end
 
+-- Which slot each visible icon takes. Out of combat they simply compact into
+-- 1..n. In combat the assignment made by the last out-of-combat pass is
+-- frozen instead: the click targets cannot follow a moving icon, so an icon
+-- must not move - a buff coming back just leaves its slot empty for the rest
+-- of the fight, and everything else stays exactly where you last saw it.
+-- ns.slotPlan is that assignment (entry key -> slot index).
+local function AssignSlots(visible, inCombat)
+    local slotOf, taken = {}, {}
+    if inCombat and ns.slotPlan then
+        for i, v in ipairs(visible) do
+            local idx = ns.slotPlan[v.entry.key]
+            if idx and not taken[idx] then slotOf[i], taken[idx] = idx, true end
+        end
+    end
+    local free = 1
+    for i = 1, #visible do
+        if not slotOf[i] then
+            while taken[free] do free = free + 1 end
+            slotOf[i], taken[free] = free, true
+        end
+    end
+    return slotOf
+end
+
+-- Targets follow the icons, but only out of combat - creating, moving and
+-- re-arming a protected button are all blocked mid-fight. So an out-of-combat
+-- pass also RESERVES a slot for every buff that is fine right now, armed and
+-- waiting, so it is still clickable if it drops during the next fight.
+local function SyncTargets(visible, shown, inCombat)
+    local castNow = ns.CastAllowedNow()
+    if inCombat then
+        -- all that is left to do is stop a target over an empty slot from
+        -- eating clicks (and honour the option if it was just unticked).
+        -- A target only stays live for the buff it was armed with: an entry
+        -- that became eligible mid-fight (someone joined, a dismissal was
+        -- undone) can land on a slot reserved for something else, and that
+        -- click must fall through to the icon rather than cast the wrong buff.
+        for i, t in pairs(targets) do
+            local v = shown[i]
+            local mine = v ~= nil and t.entryKey == v.entry.key
+            t.slot = mine and icons[i] or nil
+            ns.SetTargetActive(t, mine and castNow)
+        end
+        return
+    end
+
+    -- visible icons first, then one reserved slot per buff that could go
+    -- missing next, in the same order ComputeVisible would list them
+    local plan, planned = {}, {}
+    for i, v in ipairs(visible) do
+        plan[i], planned[v.entry.key] = v.entry, true
+    end
+    for _, entry in ipairs(ns.ReserveEntries()) do
+        if not planned[entry.key] and #plan < MAX_PREWARM then
+            plan[#plan + 1], planned[entry.key] = entry, true
+        end
+    end
+
+    local map, size = {}, ns.db.container.size
+    for i, entry in ipairs(plan) do
+        map[entry.key] = i
+        local slot = IconAt(i)
+        if not shown[i] then PositionIcon(slot, i) end -- reserved: rect only
+        local t = EnsureTarget(i)
+        if t then
+            ns.ApplyOverlayVisibility(t)
+            t.placed = ns.PlaceSecureTarget(t, slot, size)
+            t.entryKey = entry.key
+            t.slot = shown[i] and slot or nil
+            -- incoming buffs cast nothing (they ask in party chat); the icon
+            -- identity matches AddVisible so a reserved slot casts the same
+            -- line the icon will show
+            local spellID = ns.ClassDB().lastActive[entry.key] or entry.key
+            t:SetAttribute("spell", (not entry.foreign)
+                and (GetSpellInfo(spellID) or entry.primaryName) or nil)
+            ns.SetTargetActive(t, t.slot ~= nil)
+        end
+    end
+    ns.slotPlan = map
+    for i = #plan + 1, iconCount do
+        local t = targets[i]
+        if t then
+            t.slot, t.entryKey = nil, nil
+            t:SetAttribute("spell", nil)
+            ns.SetTargetActive(t, false)
+        end
+    end
+end
+
 -- visible: ordered list from Tracker.ComputeVisible()
 function ns.UpdateDisplay(visible)
     EnsureContainer()
     local c = ns.db.container
+    local inCombat = InCombatLockdown() and true or false
+    local slotOf = AssignSlots(visible, inCombat)
+    local shown = {}
     for i, v in ipairs(visible) do
-        local slot = icons[i] or CreateIcon(i)
-        PositionIcon(slot, i)
-        slot.art:SetSize(c.size, c.size)
-        slot.spellID = v.spellID or v.entry.key
-        slot.entryKey = v.entry.key
-        slot.provider = v.entry.provider
-        slot.foreign = v.foreign or nil
-        slot.buffName = GetSpellInfo(slot.spellID) or v.entry.primaryName
-        -- secure cast overlay: attributes may only change out of combat
-        -- (in combat it is state-driver-hidden anyway)
-        if not InCombatLockdown() then
-            local overlay = EnsureOverlay(slot)
-            if overlay then
-                overlay:SetAttribute("spell", (not v.foreign) and slot.buffName or nil)
+        local index = slotOf[i]
+        if index <= MAX_PREWARM then
+            local slot = IconAt(index)
+            PositionIcon(slot, index)
+            slot.art:SetSize(c.size, c.size)
+            slot.spellID = v.spellID or v.entry.key
+            slot.entryKey = v.entry.key
+            slot.provider = v.entry.provider
+            slot.foreign = v.foreign or nil
+            slot.buffName = GetSpellInfo(slot.spellID) or v.entry.primaryName
+            slot.art.tex:SetTexture(v.icon or v.entry.icon)
+            slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(10, c.size * 0.4), "OUTLINE")
+            local b = math.max(10, math.floor(c.size * 0.38))
+            slot.badge:SetSize(b, b)
+            if v.foreign then slot.badge:Show() else slot.badge:Hide() end
+            if v.state == "expiring" and v.remaining then
+                slot.art.time:SetText(FormatRemaining(v.remaining))
+                slot.art.time:SetTextColor(1, 0.9, 0.2)
+            else
+                slot.art.time:SetText("")
             end
+            SetBouncing(slot, c.size * BOUNCE_FACTOR, v.cfg.bounce)
+            slot:Show()
+            shown[index] = v
         end
-        slot.art.tex:SetTexture(v.icon or v.entry.icon)
-        slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(10, c.size * 0.4), "OUTLINE")
-        local b = math.max(10, math.floor(c.size * 0.38))
-        slot.badge:SetSize(b, b)
-        if v.foreign then slot.badge:Show() else slot.badge:Hide() end
-        if v.state == "expiring" and v.remaining then
-            slot.art.time:SetText(FormatRemaining(v.remaining))
-            slot.art.time:SetTextColor(1, 0.9, 0.2)
-        else
-            slot.art.time:SetText("")
+    end
+    for i = 1, iconCount do
+        if not shown[i] then
+            SetBouncing(icons[i], 0, false)
+            icons[i]:Hide() -- insecure now, so this works in combat too
         end
-        SetBouncing(slot, c.size * BOUNCE_FACTOR, v.cfg.bounce)
-        slot:Show()
     end
-    for i = #visible + 1, #icons do
-        SetBouncing(icons[i], 0, false)
-        icons[i]:Hide()
-    end
+    SyncTargets(visible, shown, inCombat)
 end
 
 ns.OnInit(function()

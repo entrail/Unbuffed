@@ -13,8 +13,8 @@ It watches in three directions:
 - **Your own buffs** — Mark of the Wild, armors, aspects, shouts,
   auras… every trackable buff of your class, auto-discovered from your
   spellbook. Expiring buffs show the **remaining time counting down**
-  inside the icon; click an icon to **cast the buff on yourself** (out of
-  combat).
+  inside the icon; click an icon to **cast the buff on yourself** — in
+  combat too, unless you turn that off.
 - **Buffs from others (on you)** — the Fortitude, Intellect or blessing
   you *should* have when the right class is in your party. **Left-click
   the icon to ask in party chat** (one click asks for everything that
@@ -24,7 +24,7 @@ It watches in three directions:
   whole class, or everything for this group — lazy buffers stop hurting.
 - **Your buffs on party members** — one small bar next to each party
   member showing what *they* are missing from you. **Click to buff
-  exactly that player** (out of combat; never miscasts on yourself).
+  exactly that player** (never miscasts on yourself).
 
 ## It knows the rules
 
@@ -64,9 +64,14 @@ perfectly while solo.
 - Fully locale-safe by design: buffs are identified by spell ID and
   matched via the client's own localized names — identical behavior on
   every client language.
-- In combat everything keeps updating, but casting via icons is
-  disabled — Blizzard restricts secure actions in combat, and Unbuffed
-  never works around that with hacks.
+- **Clicking works in combat**, because the click targets are real secure
+  buttons, armed and parked over their icons *before* the fight — no
+  hacks, no taint. They sit in a layer of their own so the icons
+  themselves stay unprotected and keep updating mid-fight; the price is
+  that icons hold their position for the duration of a fight instead of
+  closing ranks. Two checkboxes (`Allow in combat: Buffing / Dismissing`)
+  turn clicking off again for anyone who would rather not risk a misclick
+  while tanking.
 - No libraries, no minimap button.
 
 ## Limitations & Roadmap

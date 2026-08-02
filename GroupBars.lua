@@ -7,8 +7,9 @@ local format = string.format
 -- PartyMemberFrame; "Move together" (linked) decides whether dragging a
 -- bar adjusts ONE shared offset for the whole set or only that bar's
 -- own. In free mode linked drags the whole set by the same delta.
--- Icons carry a secure overlay casting the buff ON that member (out of
--- combat only, same state-driver pattern as Display.lua).
+-- Each icon has a secure click target casting the buff ON that member; the
+-- targets live in the shared secure layer, never inside the bar - see the
+-- notes above ns.SecureLayer in Display.lua for why.
 
 local bars = {} -- [i] = bar frame
 local dummyFrames = {} -- [i] = fake party frame for solo positioning
@@ -239,45 +240,58 @@ local function CreateBarIcon(bar, index)
         if self.spellID then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetSpellByID(self.spellID)
-            GameTooltip:AddLine(format(L["Click: cast it on %s (out of combat)"],
+            GameTooltip:AddLine(format(ns.CombatCastAllowed()
+                and L["Click: cast it on %s"]
+                or L["Click: cast it on %s (out of combat)"],
                 self.memberName or "?"), 0.6, 0.9, 0.6)
             GameTooltip:Show()
         end
     end)
     slot:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
+    slot:Hide() -- prewarmed icons stay dark until UpdateGroupBars fills them
     bar.icons[index] = slot
     return slot
 end
 
--- secure cast overlay: unit fixed to this bar's party member; created and
--- configured out of combat only, state-driver-hidden in combat
-local function EnsureBarOverlay(bar, slot)
-    if slot.secure then return slot.secure end
+-- bar icons stay a contiguous 1..n array, like the container's
+local function BarIconAt(bar, index)
+    for i = (bar.iconCount or 0) + 1, index do CreateBarIcon(bar, i) end
+    if index > (bar.iconCount or 0) then bar.iconCount = index end
+    return bar.icons[index]
+end
+
+-- Secure click target for a bar icon, unit fixed to this bar's member. It
+-- lives in the shared secure layer, NOT inside the bar - see the lifecycle
+-- notes above ns.SecureLayer in Display.lua: a protected child would freeze
+-- the whole bar mid-fight.
+local function EnsureBarTarget(bar, index)
+    local t = bar.targets[index]
+    if t then return t end
     if InCombatLockdown() then return nil end
-    local b = CreateFrame("Button", nil, slot.art, "SecureActionButtonTemplate")
-    b:SetAllPoints(slot.art)
-    b:RegisterForClicks("AnyUp")
+    t = CreateFrame("Button", nil, ns.SecureLayer(), "SecureActionButtonTemplate")
+    t:RegisterForClicks("AnyUp")
     -- hard-targeted macro, NOT spell+unit: the macro conditional has no
     -- fallback branch, so an out-of-range/out-of-sight member gives the
     -- red error instead of auto-self-cast silently buffing ME
-    b:SetAttribute("type", "macro")
-    if RegisterStateDriver then
-        RegisterStateDriver(b, "visibility", "[combat] hide; show")
-    end
-    b:SetScript("OnEnter", function()
-        local onEnter = slot:GetScript("OnEnter")
+    t:SetAttribute("type", "macro")
+    t:EnableMouse(false)
+    t:SetScript("OnEnter", function(self)
+        local slot = self.slot
+        local onEnter = slot and slot:GetScript("OnEnter")
         if onEnter then onEnter(slot) end
     end)
-    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    slot.secure = b
-    return b
+    t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    bar.targets[index] = t
+    ns.ApplyOverlayVisibility(t)
+    return t
 end
 
 local function CreateBar(i)
     local bar = CreateFrame("Frame", nil, UIParent)
     bar.unit = "party" .. i
-    bar.icons = {}
+    bar.icons, bar.iconCount = {}, 0
+    bar.targets, bar.slotPlan = {}, nil
 
     bar:SetMovable(true)
 
@@ -348,10 +362,14 @@ local function CreateBar(i)
     overlay:Hide()
     bar.overlay = overlay
 
+    bar:Hide() -- shown by UpdateGroupBars once the member has something to show
     bars[i] = bar
     ApplyBarPosition(i)
     return bar
 end
+
+-- upper bound on slots (icons + reservations) per bar
+local MAX_BAR_PREWARM = 20
 
 ------------------------------------------------------------------------
 -- update
@@ -383,10 +401,86 @@ local function PositionBarIcon(bar, slot, index, size)
     end
 end
 
+-- slot assignment, frozen for the duration of a fight - same reasoning as
+-- AssignSlots in Display.lua: a click target cannot follow a moving icon
+local function AssignBarSlots(bar, list, inCombat)
+    local slotOf, taken = {}, {}
+    if inCombat and bar.slotPlan then
+        for i, v in ipairs(list) do
+            local idx = bar.slotPlan[v.entry.key]
+            if idx and not taken[idx] then slotOf[i], taken[idx] = idx, true end
+        end
+    end
+    local free = 1
+    for i = 1, #list do
+        if not slotOf[i] then
+            while taken[free] do free = free + 1 end
+            slotOf[i], taken[free] = free, true
+        end
+    end
+    return slotOf
+end
+
+-- Out of combat: park an armed target over every slot this member's bar
+-- could use - the ones showing now, then a reservation per buff that could
+-- drop next. In combat only the mouse gate is still ours to touch.
+local function SyncBarTargets(bar, data, shown, size, inCombat)
+    local castNow = ns.CastAllowedNow()
+    if inCombat then
+        -- live only for the buff it was armed with - see SyncTargets
+        for j, t in pairs(bar.targets) do
+            local v = shown[j]
+            local mine = v ~= nil and t.entryKey == v.entry.key
+            t.slot = mine and bar.icons[j] or nil
+            ns.SetTargetActive(t, mine and castNow)
+        end
+        return
+    end
+
+    local plan, planned = {}, {}
+    if data then
+        for j, v in ipairs(data.list) do plan[j], planned[v.entry.key] = v.entry, true end
+        for _, entry in ipairs(ns.GroupReserveEntries(data.class)) do
+            if not planned[entry.key] and #plan < MAX_BAR_PREWARM then
+                plan[#plan + 1], planned[entry.key] = entry, true
+            end
+        end
+    end
+
+    local map = {}
+    for j, entry in ipairs(plan) do
+        map[entry.key] = j
+        local slot = BarIconAt(bar, j)
+        if not shown[j] then PositionBarIcon(bar, slot, j, size) end
+        local t = EnsureBarTarget(bar, j)
+        if t then
+            ns.ApplyOverlayVisibility(t)
+            t.placed = ns.PlaceSecureTarget(t, slot, size)
+            t.entryKey = entry.key
+            t.slot = shown[j] and slot or nil
+            -- always the single-target line (primaryName), never the group
+            -- version - no wasted reagents
+            t:SetAttribute("macrotext",
+                format("/cast [@%s,help,nodead] %s", bar.unit, entry.primaryName))
+            ns.SetTargetActive(t, t.slot ~= nil)
+        end
+    end
+    bar.slotPlan = map
+    for j = #plan + 1, (bar.iconCount or 0) do
+        local t = bar.targets[j]
+        if t then
+            t.slot, t.entryKey = nil, nil
+            t:SetAttribute("macrotext", nil)
+            ns.SetTargetActive(t, false)
+        end
+    end
+end
+
 -- members from ns.ComputeGroupVisible()
 function ns.UpdateGroupBars(members)
     if not ns.db then return end
     local size = math.floor(ns.db.container.size * 0.85 + 0.5) -- slightly smaller than own icons
+    local inCombat = InCombatLockdown() and true or false
     for i = 1, 4 do
         local data = members and members[i]
         -- dragging strictly requires Unlock (preview alone only SHOWS bars);
@@ -399,55 +493,60 @@ function ns.UpdateGroupBars(members)
             local pf = ns.PartyAnchorFrame(i)
             if pf then RecordFrameGeometry(i, pf) end
         end
-        if data and (#data.list > 0 or showHandles) then
-            bar = bar or CreateBar(i)
-            ApplyBarPosition(i)
-            bar:SetSize(size, size)
-            bar.memberName = data.name
-            for j, v in ipairs(data.list) do
-                local slot = bar.icons[j] or CreateBarIcon(bar, j)
-                PositionBarIcon(bar, slot, j, size)
-                slot.spellID = v.spellID or v.entry.key
-                slot.memberName = data.name
-                slot.art.tex:SetTexture(v.icon or v.entry.icon)
-                slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(9, size * 0.4), "OUTLINE")
-                if v.state == "expiring" and v.remaining then
-                    slot.art.time:SetText(ns.FormatRemaining(v.remaining))
-                    slot.art.time:SetTextColor(1, 0.9, 0.2)
-                else
-                    slot.art.time:SetText("")
-                end
-                if not InCombatLockdown() then
-                    local sec = EnsureBarOverlay(bar, slot)
-                    if sec then
-                        -- always the single-target line (primaryName), never
-                        -- the group version - no wasted reagents
-                        sec:SetAttribute("macrotext", format("/cast [@%s,help,nodead] %s",
-                            bar.unit, v.entry.primaryName))
+        -- a live member needs a bar even with nothing to show: its targets
+        -- have to be reserved and armed BEFORE a buff drops mid-fight
+        if data and not bar then bar = CreateBar(i) end
+        local shown = {}
+        if bar then
+            -- a bar with a member behind it is kept positioned and sized even
+            -- while hidden: its reserved slots are laid out against its edges,
+            -- and that has to be right before the fight starts
+            if data then
+                ApplyBarPosition(i)
+                bar:SetSize(size, size)
+            end
+            if data and (#data.list > 0 or showHandles) then
+                bar.memberName = data.name
+                local slotOf = AssignBarSlots(bar, data.list, inCombat)
+                for j, v in ipairs(data.list) do
+                    local index = slotOf[j]
+                    if index <= MAX_BAR_PREWARM then
+                        local slot = BarIconAt(bar, index)
+                        PositionBarIcon(bar, slot, index, size)
+                        slot.spellID = v.spellID or v.entry.key
+                        slot.memberName = data.name
+                        slot.art.tex:SetTexture(v.icon or v.entry.icon)
+                        slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(9, size * 0.4), "OUTLINE")
+                        if v.state == "expiring" and v.remaining then
+                            slot.art.time:SetText(ns.FormatRemaining(v.remaining))
+                            slot.art.time:SetTextColor(1, 0.9, 0.2)
+                        else
+                            slot.art.time:SetText("")
+                        end
+                        ns.SetBouncing(slot, size * ns.BOUNCE_FACTOR, v.cfg.bounce)
+                        slot:Show()
+                        shown[index] = v
                     end
                 end
-                ns.SetBouncing(slot, size * ns.BOUNCE_FACTOR, v.cfg.bounce)
-                slot:Show()
-            end
-            for j = #data.list + 1, #bar.icons do
-                ns.SetBouncing(bar.icons[j], 0, false)
-                bar.icons[j]:Hide()
-            end
-            if showHandles then
-                bar.overlay:SetSize(math.max(size * 3 + ns.db.container.spacing * 2, 120), size)
-                bar.overlay.label:SetText(data.name or "?")
-                bar.overlay:Show()
+                if showHandles then
+                    bar.overlay:SetSize(math.max(size * 3 + ns.db.container.spacing * 2, 120), size)
+                    bar.overlay.label:SetText(data.name or "?")
+                    bar.overlay:Show()
+                else
+                    bar.overlay:Hide()
+                end
+                bar:Show()
             else
                 bar.overlay:Hide()
+                bar:Hide() -- insecure now, so this works in combat too
             end
-            bar:Show()
-        elseif bar then
-            for j = 1, #bar.icons do
-                ns.SetBouncing(bar.icons[j], 0, false)
-                bar.icons[j]:Hide()
+            for j = 1, (bar.iconCount or 0) do
+                if not shown[j] then
+                    ns.SetBouncing(bar.icons[j], 0, false)
+                    bar.icons[j]:Hide()
+                end
             end
-            bar.overlay:Hide()
-            bar:Hide()
+            SyncBarTargets(bar, data, shown, size, inCombat)
         end
     end
 end
