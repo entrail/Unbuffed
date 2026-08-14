@@ -174,6 +174,65 @@ test("party bar icon casts on its own member, gated the same way", function()
     assertEqual(#live(b, "macro", "macrotext"), 0, "opted out: switched off")
 end)
 
+test("a member's buff dropping mid-fight arms its bar icon", function()
+    -- buffing OTHERS runs through the same secure targets as buffing
+    -- yourself, so the EnableMouse lockdown bug hit it identically
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR" }
+        m.state.partyNames = { "Tanky" }
+    end)
+    track(b, 1126)
+    -- member fully buffed at the pull: bar target reserved, not live
+    b.m.state.unitBuffs.party1 = {
+        { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
+    }
+    b.ns.RefreshTracker()
+    assertEqual(#live(b, "macro", "macrotext"), 0, "buffed member -> nothing clickable")
+    assertEqual(#armed(b, "macro", "macrotext"), 1, "but the reservation is armed")
+
+    enterCombat(b)
+    b.m.state.unitBuffs.party1 = {}
+    b.m.Fire("UNIT_AURA", "party1")
+    local macros = live(b, "macro", "macrotext")
+    assertEqual(#macros, 1, "clickable the moment the member loses it")
+    assertTrue(macros[1]:find("@party1", 1, true), "and still aimed at the member")
+end)
+
+test("asking for an incoming buff keeps working mid-fight, even when blocked", function()
+    -- the ask is plain insecure Lua (party chat), so it survived the
+    -- EnableMouse lockdown; this pins down BOTH mid-fight routes: through
+    -- the live target's PostClick, and through the blocker's forward to
+    -- the icon when casting is opted out
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.party = { "MAGE" }
+        m.state.partyNames = { "Sparkles" }
+    end)
+    track(b, 1459) -- the AI the mage owes me
+    b.ns.RefreshTracker()
+    enterCombat(b)
+
+    local target
+    for _, f in ipairs(targets(b, "spell")) do
+        if f.entryKey == 1459 then target = f end
+    end
+    assertTrue(target ~= nil, "foreign icon has a click target")
+    assertTrue(target.__attr.spell == nil, "which casts nothing itself")
+    assertTrue(target.__mouse and not target.blocker.__mouse, "and takes clicks")
+    target.__scripts.PostClick(target, "LeftButton")
+    assertEqual(#b.m.__chat, 1, "click mid-fight -> ask in party chat")
+    assertTrue(b.m.__chat[1].msg:find("Arcane Intellect", 1, true), "asks for the right buff")
+
+    -- opting out of combat casting raises the blocker; the ask must
+    -- fall through it to the icon regardless
+    b.ns.db.combatCast = false
+    b.ns.RefreshTracker()
+    assertTrue(target.blocker.__mouse, "blocker up")
+    b.m.state.now = b.m.state.now + 10 -- past the ask throttle
+    target.blocker.__scripts.OnMouseDown(target.blocker, "LeftButton")
+    assertEqual(#b.m.__chat, 2, "blocked slot still asks in chat")
+end)
+
 test("targets are armed and waiting before the buff goes missing", function()
     -- the fix hinges on this: a secure button can neither be created NOR
     -- re-armed in combat, so every buff that could drop mid-fight needs a
