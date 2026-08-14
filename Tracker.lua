@@ -31,11 +31,12 @@ local function NewCfg()
     return { bounce = true, combat = "always", where = "range", warn = nil }
 end
 
--- Mutex pairs (Dampen/Amplify) are the one exception to default-on:
--- auto-picking one of two opposite buffs would be wrong, so they need an
--- explicit tick.
+-- Mutex choices (Dampen/Amplify, the armors) are the one exception to
+-- default-on: auto-picking one of two opposite buffs would be wrong, so
+-- they need an explicit tick - except the member flagged mutexDefault
+-- (the armor everyone starts with), which stays default-on.
 function ns.IsTracked(entry, cfg)
-    if entry.mutex then return cfg.track == true end
+    if entry.mutex and not entry.mutexDefault then return cfg.track == true end
     return cfg.track ~= false
 end
 
@@ -60,13 +61,17 @@ end
 -- spellbook + entry resolution
 ------------------------------------------------------------------------
 
+-- name -> spellbook slot index. Ranks share a name and are listed low to
+-- high, so the surviving slot is always the HIGHEST KNOWN rank - which is
+-- what tooltips must show (ns.SetBuffTooltip; the entry identity is the
+-- rank-1 id, whose tooltip would claim rank 1 forever).
 local function SpellbookNames()
     local names = {}
     for tab = 1, GetNumSpellTabs() do
         local _, _, offset, numSlots = GetSpellTabInfo(tab)
         for i = offset + 1, offset + numSlots do
             local name = GetSpellBookItemName(i, BOOKTYPE_SPELL)
-            if name then names[name] = true end
+            if name then names[name] = i end
         end
     end
     return names
@@ -78,6 +83,7 @@ end
 function ns.BuildEntries()
     local data = ns.BUFF_LINES[ns.playerClass or ""] or {}
     local book = SpellbookNames()
+    ns.bookSlots = book -- rank-correct tooltips, refreshed on SPELLS_CHANGED
     local entries, byKey, byGroup = {}, {}, {}
 
     for _, line in ipairs(data) do
@@ -110,15 +116,20 @@ function ns.BuildEntries()
                     for token in pairs(line.noTargets) do entry.noTargets[token] = true end
                 end
                 if line.talent then entry.talent = true end
+                if line.mutexDefault then entry.mutexDefault = true end
+                if line.upgrade then entry.upgrade = true end
                 if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
                     entry.minLvl = line.lvl
                 end
                 if book[name] then
                     entry.known = true
-                    if not entry.primaryName then
+                    if not entry.primaryName or line.upgrade then
                         -- first KNOWN member = display identity (data order
-                        -- puts the single-target buff first)
+                        -- puts the single-target buff first); upgrade lines
+                        -- keep overwriting, so the HIGHEST known member wins
+                        -- (Frost Armor -> Ice Armor)
                         entry.primaryName = name
+                        entry.primaryID = line.id
                         entry.icon = GetSpellTexture(line.id)
                         entry.dur = line.dur
                     end
@@ -147,6 +158,34 @@ local function ClassAvailableToMe(class)
     if ns.playerFaction == "Horde" and class == "PALADIN" then return false end
     if ns.playerFaction == "Alliance" and class == "SHAMAN" then return false end
     return true
+end
+
+-- One-time (v1.3.0): the armor group split into an either/or mutex choice.
+-- A character whose remembered armor now lives in a DIFFERENT entry of the
+-- same mutex (a Mage Armor / Fel Armor user) carries that choice over
+-- instead of suddenly being nagged about the frost line.
+function ns.MigrateArmorSplit()
+    local db = ns.ClassDB()
+    if db.armorSplit then return end
+    db.armorSplit = true
+    for _, e in ipairs(ns.entries) do
+        if e.mutex then
+            local last = db.lastActive[e.key]
+            if last and last ~= e.key then
+                local stillMine = false
+                for _, line in ipairs(e.lines) do
+                    if line.id == last then stillMine = true break end
+                end
+                local target = not stillMine and ns.entryByKey[last]
+                if target and target.mutex == e.mutex then
+                    ns.GetEntryConfig(target.key).track = true
+                    ns.GetEntryConfig(e.key).track = false
+                    db.lastActive[target.key] = last
+                    db.lastActive[e.key] = nil
+                end
+            end
+        end
+    end
 end
 
 function ns.BuildForeignEntries()
@@ -554,10 +593,19 @@ local function EvalList(visible, entries, auras, isForeign)
     end
 end
 
+-- The member a MISSING icon suggests (and the click target casts): what was
+-- last seen active, falling back to the primary line. Upgrade entries ignore
+-- the memory - a stale "Frost Armor" from leveling must not outlive the Ice
+-- Armor you trained at 30; the highest known member is always the answer.
+-- Shared with the click-target arming in Display.lua.
+function ns.SuggestSpellID(entry)
+    if entry.upgrade and entry.primaryID then return entry.primaryID end
+    return ns.ClassDB().lastActive[entry.key] or entry.primaryID or entry.key
+end
+
 AddVisible = function(visible, entry, cfg, state, remaining, activeID)
-    -- icon identity: the active member (expiring), else the member that
-    -- was last seen active (missing), else the primary line
-    local spellID = activeID or ns.ClassDB().lastActive[entry.key] or entry.key
+    -- icon identity: the active member (expiring), else the suggestion
+    local spellID = activeID or ns.SuggestSpellID(entry)
     visible[#visible + 1] = {
         entry = entry, cfg = cfg, state = state, remaining = remaining,
         spellID = spellID,
@@ -713,6 +761,7 @@ end
 ns.OnLogin(function()
     ns.inCombat = InCombatLockdown() and true or false
     ns.BuildEntries()
+    ns.MigrateArmorSplit()
     ns.BuildForeignEntries()
     ns.UpdatePartyClasses()
     ns.RefreshTracker()

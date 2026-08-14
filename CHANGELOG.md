@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.3.0 (2026-08-14)
+
+- Fixed: click-to-buff broke during combat on current game clients
+  (`ADDON_ACTION_BLOCKED: Button:EnableMouse()` spam, and icons that
+  stopped casting when clicked — sometimes staying dead even after the
+  fight). The game now forbids switching a secure button's mouse on or off
+  mid-combat, so the click targets are armed and switched on when the fight
+  starts and an invisible, fully insecure cover frame handles the mid-fight
+  on/off duty instead. Asking for buffs in party chat was never affected.
+- Fixed: tooltips always showed Rank 1 of a buff. They now show the highest
+  rank you know — the one a click actually casts.
+- Mage/Warlock armors are now an either-or choice in the settings: only one
+  armor can be tracked at a time (like Dampen vs Amplify Magic). The
+  Frost/Ice Armor line stays on by default; if you were using Mage Armor
+  (or Fel Armor on TBC), your choice is carried over automatically.
+- Frost Armor upgrades in place: once you train Ice Armor at 30, the
+  reminder shows, tooltips and casts Ice Armor — no more Rank-1 Frost Armor
+  suggestions. Same for Warlock's Demon Skin → Demon Armor at 20.
+
 ## v1.2.0 (2026-08-02)
 
 - Clicking a reminder icon now buffs you (and your party members) **during

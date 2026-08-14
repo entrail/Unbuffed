@@ -16,6 +16,14 @@ local _, ns = ...
 --   group  lines sharing a group string merge into ONE tracked entry
 --          (either buff satisfies it); the FIRST group member's id is the
 --          entry's config key.
+--   upgrade true = later group members strictly supersede earlier ones
+--          (Frost Armor -> Ice Armor): the entry's display identity and
+--          suggested cast become the HIGHEST known member, not the first.
+--   mutex  entries sharing a mutex string are an either/or choice; only one
+--          is trackable at a time and, unlike normal entries, they are
+--          opt-in (Dampen vs Amplify) ...
+--   mutexDefault ... EXCEPT the member carrying this flag, which stays
+--          tracked by default (the armor everyone starts with).
 --   others true = castable on other players (unused by the MVP, feeds the
 --          group scope US-40/41 later)
 --   tbc    true = TBC-only line, skipped on the Era client
@@ -51,10 +59,12 @@ ns.BUFF_LINES = {
         -- menu can override); mana-less classes gain nothing from int
         { id = 1459,  lvl = 1,  dur = 1800, others = true, group = "int", noTargets = { WARRIOR = true, ROGUE = true } }, -- Arcane Intellect
         { id = 23028, lvl = 56, dur = 3600, others = true, group = "int", noTargets = { WARRIOR = true, ROGUE = true } }, -- Arcane Brilliance
-        { id = 168,   lvl = 1,  dur = 1800, group = "armor" },                -- Frost Armor
-        { id = 7302,  lvl = 30, dur = 1800, group = "armor" },                -- Ice Armor
-        { id = 6117,  lvl = 34, dur = 1800, group = "armor" },                -- Mage Armor
-        { id = 30482, lvl = 62, dur = 1800, group = "armor", tbc = true },    -- Molten Armor
+        -- armors are an either/or choice; Frost -> Ice is the same line
+        -- renamed at 30, so those two stay ONE entry that upgrades
+        { id = 168,   lvl = 1,  dur = 1800, group = "frostarmor", upgrade = true, mutex = "armor", mutexDefault = true }, -- Frost Armor
+        { id = 7302,  lvl = 30, dur = 1800, group = "frostarmor", upgrade = true, mutex = "armor" }, -- Ice Armor
+        { id = 6117,  lvl = 34, dur = 1800, mutex = "armor" },                -- Mage Armor
+        { id = 30482, lvl = 62, dur = 1800, mutex = "armor", tbc = true },    -- Molten Armor
         -- Dampen/Amplify overwrite each other on a target (even from two
         -- mages) -> mutex: both listed, only one trackable at a time
         { id = 604,   lvl = 12, dur = 600,  others = true, mutex = "dampamp" }, -- Dampen Magic
@@ -104,9 +114,11 @@ ns.BUFF_LINES = {
         { id = 974,   lvl = 50, dur = 600, others = true, tbc = true, talent = true }, -- Earth Shield (41-pt resto talent)
     },
     WARLOCK = {
-        { id = 687,   lvl = 1,  dur = 1800, group = "armor" },                -- Demon Skin
-        { id = 706,   lvl = 20, dur = 1800, group = "armor" },                -- Demon Armor
-        { id = 28176, lvl = 62, dur = 1800, group = "armor", tbc = true },    -- Fel Armor
+        -- same shape as the mage armors: Skin -> Demon Armor upgrades in
+        -- place, Fel Armor (TBC) is a real either/or choice
+        { id = 687,   lvl = 1,  dur = 1800, group = "demonarmor", upgrade = true, mutex = "armor", mutexDefault = true }, -- Demon Skin
+        { id = 706,   lvl = 20, dur = 1800, group = "demonarmor", upgrade = true, mutex = "armor" }, -- Demon Armor
+        { id = 28176, lvl = 62, dur = 1800, mutex = "armor", tbc = true },    -- Fel Armor
     },
     WARRIOR = {
         { id = 6673,  lvl = 1,  dur = 120 },                                  -- Battle Shout

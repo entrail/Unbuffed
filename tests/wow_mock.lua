@@ -35,26 +35,45 @@ function frameMethods.UnregisterEvent(self, e) self.__events[e] = nil end
 function frameMethods.UnregisterAllEvents(self) self.__events = {} end
 function frameMethods.SetScript(self, k, fn) self.__scripts[k] = fn end
 function frameMethods.GetScript(self, k) return self.__scripts[k] end
+
+-- The client protects these methods on secure frames during combat lockdown
+-- (EnableMouse joined Show/Hide/SetAttribute in a 1.15.x patch - the live
+-- ADDON_ACTION_BLOCKED report of 2026-08). Erroring here keeps any code
+-- path that still relies on the old loophole from ever passing the suite.
+local function assertUnprotected(self, what)
+    if self.__protected and M.state.combat then
+        error("[ADDON_ACTION_BLOCKED] protected " .. what .. " in combat", 3)
+    end
+end
+
 -- secure buttons are configured through attributes; keeping them lets tests
 -- assert what a click would ACTUALLY cast
-function frameMethods.SetAttribute(self, k, v) self.__attr[k] = v end
+function frameMethods.SetAttribute(self, k, v)
+    assertUnprotected(self, "SetAttribute")
+    self.__attr[k] = v
+end
 function frameMethods.GetAttribute(self, k) return self.__attr[k] end
-function frameMethods.Show(self) self.__shown = true end
-function frameMethods.Hide(self) self.__shown = false end
+function frameMethods.Show(self) assertUnprotected(self, "Show"); self.__shown = true end
+function frameMethods.Hide(self) assertUnprotected(self, "Hide"); self.__shown = false end
 function frameMethods.IsShown(self) return self.__shown end
 -- enough geometry for the secure click targets to place themselves over an
 -- icon (they refuse to arm a slot with no on-screen rect)
 function frameMethods.GetLeft(self) return self.__left or 0 end
 function frameMethods.GetBottom(self) return self.__bottom or 0 end
 function frameMethods.GetEffectiveScale() return 1 end
--- click targets are switched on and off with EnableMouse, the one gate that
--- still works in combat - tests read it to see what a click would hit
-function frameMethods.EnableMouse(self, on) self.__mouse = on and true or false end
+-- tests read __mouse to see what a click would hit; in combat only the
+-- insecure blockers may still flip theirs
+function frameMethods.EnableMouse(self, on)
+    assertUnprotected(self, "EnableMouse")
+    self.__mouse = on and true or false
+end
 
-local function newFrame(kind, name, parent)
+local function newFrame(kind, name, parent, template)
     local f = {
         __kind = kind, __name = name, __parent = parent, __shown = true,
         __events = {}, __scripts = {}, __attr = {},
+        -- frames from Secure* templates are protected on the live client
+        __protected = (template and template:find("Secure")) and true or nil,
     }
     setmetatable(f, { __index = function(_, k)
         local m = frameMethods[k]
@@ -106,7 +125,7 @@ return function()
     end
 
     -- ------------------------------------------------------------- API
-    M.CreateFrame = function(kind, name, parent, template) return newFrame(kind, name, parent) end
+    M.CreateFrame = function(kind, name, parent, template) return newFrame(kind, name, parent, template) end
     M.UIParent = newFrame("Frame", "UIParent")
     M.PlayerFrame = newFrame("Frame", "PlayerFrame")
     M.GameTooltip = newObj()

@@ -238,8 +238,7 @@ local function CreateBarIcon(bar, index)
     slot:EnableMouse(true)
     slot:SetScript("OnEnter", function(self)
         if self.spellID then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetSpellByID(self.spellID)
+            ns.SetBuffTooltip(self, self.spellID)
             GameTooltip:AddLine(format(ns.CombatCastAllowed()
                 and L["Click: cast it on %s"]
                 or L["Click: cast it on %s (out of combat)"],
@@ -282,6 +281,7 @@ local function EnsureBarTarget(bar, index)
         if onEnter then onEnter(slot) end
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    ns.AttachBlocker(t)
     bar.targets[index] = t
     ns.ApplyOverlayVisibility(t)
     return t
@@ -423,7 +423,8 @@ end
 
 -- Out of combat: park an armed target over every slot this member's bar
 -- could use - the ones showing now, then a reservation per buff that could
--- drop next. In combat only the mouse gate is still ours to touch.
+-- drop next. In combat only the insecure blocker is still ours to touch
+-- (see ns.SetTargetActive in Display.lua).
 local function SyncBarTargets(bar, data, shown, size, inCombat)
     local castNow = ns.CastAllowedNow()
     if inCombat then
@@ -432,6 +433,7 @@ local function SyncBarTargets(bar, data, shown, size, inCombat)
             local v = shown[j]
             local mine = v ~= nil and t.entryKey == v.entry.key
             t.slot = mine and bar.icons[j] or nil
+            t.fallbackSlot = v and bar.icons[j] or nil
             ns.SetTargetActive(t, mine and castNow)
         end
         return
@@ -457,6 +459,8 @@ local function SyncBarTargets(bar, data, shown, size, inCombat)
             ns.ApplyOverlayVisibility(t)
             t.placed = ns.PlaceSecureTarget(t, slot, size)
             t.entryKey = entry.key
+            t.armed = true -- must enter a fight with its mouse already on
+            t.fallbackSlot = nil
             t.slot = shown[j] and slot or nil
             -- always the single-target line (primaryName), never the group
             -- version - no wasted reagents
@@ -470,6 +474,7 @@ local function SyncBarTargets(bar, data, shown, size, inCombat)
         local t = bar.targets[j]
         if t then
             t.slot, t.entryKey = nil, nil
+            t.armed, t.fallbackSlot = nil, nil
             t:SetAttribute("macrotext", nil)
             ns.SetTargetActive(t, false)
         end

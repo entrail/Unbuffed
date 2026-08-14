@@ -1,8 +1,10 @@
 -- Click-to-buff tests (US-57): the combat options, and what the secure click
 -- targets are actually armed with. Casting goes through SecureActionButtons,
--- so "is this clickable right now" is two questions - does the target carry
--- the right spell/macro (settable out of combat only), and is it switched on
--- (EnableMouse, the one gate that still works mid-fight).
+-- so "is this clickable right now" is three questions - does the target
+-- carry the right spell/macro (settable out of combat only), is its mouse on
+-- (frozen once a fight starts - EnableMouse is protected in combat now), and
+-- is the insecure blocker above it standing down (the one gate that still
+-- flips mid-fight).
 local T = UB_TEST
 local test, assertEqual, assertTrue, assertFalse = T.test, T.assertEqual, T.assertTrue, T.assertFalse
 
@@ -27,6 +29,18 @@ local function track(b, key)
     b.ns.GetEntryConfig(key).track = true
 end
 
+-- combat transitions like the live client: PLAYER_REGEN_DISABLED fires
+-- BEFORE lockdown engages (the addon's last chance to touch secure frames),
+-- PLAYER_REGEN_ENABLED after it lifts
+local function enterCombat(b)
+    b.m.Fire("PLAYER_REGEN_DISABLED")
+    b.m.state.combat = true
+end
+local function leaveCombat(b)
+    b.m.state.combat = false
+    b.m.Fire("PLAYER_REGEN_ENABLED")
+end
+
 -- every secure click target of a kind ("spell" = own bar, "macro" = party bars)
 local function targets(b, kind)
     local out = {}
@@ -45,11 +59,13 @@ local function armed(b, kind, attr)
     return out
 end
 
--- ... and the ones a click would actually fire right now
+-- ... and the ones a click would actually fire right now: mouse on AND the
+-- insecure blocker stacked above stood down
 local function live(b, kind, attr)
     local out = {}
     for _, f in ipairs(targets(b, kind)) do
-        if f.__mouse and f.__attr[attr] then out[#out + 1] = f.__attr[attr] end
+        local blocked = f.blocker and f.blocker.__mouse
+        if f.__mouse and not blocked and f.__attr[attr] then out[#out + 1] = f.__attr[attr] end
     end
     return out
 end
@@ -99,8 +115,7 @@ test("a buff landing mid-fight clears its icon", function()
     -- the regression this layout exists for
     local b = druidBoot()
     track(b, 1126)
-    b.m.state.combat = true
-    b.ns.RefreshTracker()
+    enterCombat(b)
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "missing mid-fight -> one icon")
 
     b.m.state.buffs = {
@@ -125,8 +140,7 @@ test("own icon stays armed through a fight, and the option gates it live", funct
     assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
         "out of combat: clickable, armed with the missing buff")
 
-    b.m.state.combat = true
-    b.m.Fire("PLAYER_REGEN_DISABLED")
+    enterCombat(b)
     assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
         "in combat: still clickable (the whole point of US-57)")
 
@@ -135,8 +149,7 @@ test("own icon stays armed through a fight, and the option gates it live", funct
     assertEqual(#live(b, "spell", "spell"), 0, "opted out mid-fight: switched off at once")
     assertEqual(#armed(b, "spell", "spell"), 1, "the spell itself cannot be cleared in combat")
 
-    b.m.state.combat = false
-    b.m.Fire("PLAYER_REGEN_ENABLED")
+    leaveCombat(b)
     assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
         "opting out never touches out-of-combat clicks")
 end)
@@ -153,8 +166,7 @@ test("party bar icon casts on its own member, gated the same way", function()
     assertTrue(macros[1]:find("@party1", 1, true), "hard-targeted at the member")
     assertTrue(macros[1]:find("Mark of the Wild", 1, true), "single-target line")
 
-    b.m.state.combat = true
-    b.ns.RefreshTracker()
+    enterCombat(b)
     assertEqual(#live(b, "macro", "macrotext"), 1, "still castable in combat")
 
     b.ns.db.combatCast = false
@@ -178,12 +190,41 @@ test("targets are armed and waiting before the buff goes missing", function()
     assertEqual(#armed(b, "spell", "spell"), 3, "all three reserved and armed anyway")
     assertEqual(#live(b, "spell", "spell"), 0, "but nothing is clickable yet")
 
-    -- MotW drops mid-fight: the waiting target picks up the clicks
-    b.m.state.combat = true
+    -- MotW drops mid-fight: the waiting target picks up the clicks (its
+    -- mouse was switched on when the fight began; only its blocker moves)
+    enterCombat(b)
     b.m.state.buffs = { b.m.state.buffs[2], b.m.state.buffs[3] }
     b.ns.RefreshTracker()
     assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
         "clickable the moment it goes missing")
+end)
+
+test("mid-fight toggling never wedges or casts from an empty slot", function()
+    -- the 2026-08 live bug: EnableMouse became protected in combat, so the
+    -- in-combat toggle both errored (ADDON_ACTION_BLOCKED) and left t.active
+    -- out of sync - the icon stayed click-dead even after the fight
+    local b = druidBoot()
+    track(b, 1126)
+    b.ns.RefreshTracker()
+    enterCombat(b)
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild", "missing at the pull")
+
+    -- granted mid-fight: the armed target must stop taking clicks at once
+    b.m.state.buffs = {
+        { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
+    }
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(#live(b, "spell", "spell"), 0, "buffed mid-fight -> click-dead")
+
+    -- and dropping again in the SAME fight re-arms it
+    b.m.state.buffs = {}
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "dropped again -> clickable again")
+
+    leaveCombat(b)
+    assertEqual(table.concat(live(b, "spell", "spell")), "Mark of the Wild",
+        "and still clickable after the fight (the wedge regression)")
 end)
 
 test("a fight freezes slots, so an icon never drifts off its target", function()
@@ -196,14 +237,13 @@ test("a fight freezes slots, so an icon never drifts off its target", function()
 
     -- MotW comes in mid-fight: out of combat Thorns would slide forward,
     -- in combat it has to stay put - its click target cannot follow it
-    b.m.state.combat = true
+    enterCombat(b)
     b.m.state.buffs = {
         { name = "Mark of the Wild", duration = 1800, expirationTime = b.m.state.now + 1700 },
     }
     b.ns.RefreshTracker()
     assertEqual(b.ns.slotPlan[467], thorns, "slot assignment frozen for the fight")
 
-    b.m.state.combat = false
-    b.m.Fire("PLAYER_REGEN_ENABLED")
+    leaveCombat(b)
     assertTrue(b.ns.slotPlan[467] < thorns, "and it compacts again once the fight ends")
 end)

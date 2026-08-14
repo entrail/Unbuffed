@@ -281,6 +281,22 @@ function ns.ShowForeignIconMenu(slot)
     ToggleDropDownMenu(1, nil, menuFrame, "cursor", 0, 0)
 end
 
+-- Buff tooltip anchored at a slot. The entry identity is the RANK-1 spell
+-- id, so SetSpellByID would claim "Rank 1" forever; when the spell is in MY
+-- book, the book slot (always the highest known rank, see SpellbookNames)
+-- shows the rank a click would actually cast. Foreign buffs keep the id
+-- fallback - another player's rank is unknowable. Shared with GroupBars.lua.
+function ns.SetBuffTooltip(anchor, spellID)
+    GameTooltip:SetOwner(anchor, "ANCHOR_RIGHT")
+    local name = GetSpellInfo(spellID)
+    local slot = name and ns.bookSlots and ns.bookSlots[name]
+    if slot and GameTooltip.SetSpellBookItem then
+        GameTooltip:SetSpellBookItem(slot, BOOKTYPE_SPELL or "spell")
+    else
+        GameTooltip:SetSpellByID(spellID)
+    end
+end
+
 -- the click hints under a tooltip; "(out of combat)" only shows up when
 -- the matching combat option is actually off (US-57)
 local function AddClickHints(slot)
@@ -333,8 +349,7 @@ local function CreateIcon(index)
     slot:EnableMouse(true)
     slot:SetScript("OnEnter", function(self)
         if self.spellID then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetSpellByID(self.spellID)
+            ns.SetBuffTooltip(self, self.spellID)
             AddClickHints(self)
             GameTooltip:Show()
         end
@@ -419,18 +434,64 @@ function ns.ApplyOverlayVisibility(b)
     end
 end
 
--- Whether a target takes clicks at all. EnableMouse is NOT a protected
--- method, so this still works mid-fight - it is what keeps a target parked
--- over a slot whose icon just went away from swallowing clicks, and what
--- makes "buffing in combat" off bite immediately when it is unticked during
--- a fight (the visibility driver above cannot be swapped until it ends).
+-- The insecure understudies of the secure targets: one blocker per target,
+-- in a layer stacked ABOVE the secure one. A blocker with its mouse on
+-- swallows a click before it reaches the armed button underneath - and being
+-- a plain frame, switching it is allowed mid-fight. Hover and clicks are
+-- forwarded to the icon it covers (t.fallbackSlot), so a blocked slot still
+-- behaves like the bare icon - tooltip, party-chat ask - just no cast.
+local blockerLayer
+function ns.AttachBlocker(t)
+    if not blockerLayer then
+        blockerLayer = CreateFrame("Frame", "UnbuffedBlockerLayer", UIParent)
+        blockerLayer:SetAllPoints(UIParent)
+        blockerLayer:SetFrameStrata("DIALOG") -- above the HIGH secure layer
+    end
+    local b = CreateFrame("Frame", nil, blockerLayer)
+    b:SetAllPoints(t) -- follows the target wherever SyncTargets parks it
+    b:EnableMouse(false)
+    b.target = t
+    b:SetScript("OnMouseDown", function(self, button)
+        local s = self.target.fallbackSlot
+        local h = s and s:GetScript("OnMouseDown")
+        if h then h(s, button) end
+    end)
+    b:SetScript("OnEnter", function(self)
+        local s = self.target.fallbackSlot
+        local h = s and s:GetScript("OnEnter")
+        if h then h(s) end
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    t.blocker = b
+end
+
+-- Whether a target takes clicks at all. EnableMouse used to be the one gate
+-- that still worked mid-fight; the client has since protected it on secure
+-- frames in combat (same 1.15.x wave that removed LEARNED_SPELL_IN_TAB), and
+-- the blocked call also left t.active out of sync, so the old early-return
+-- kept the target click-dead even after the fight. The gate is now split:
+--   * out of combat, EnableMouse as before - an inactive target passes
+--     clicks through to whatever sits underneath;
+--   * entering a fight (PLAYER_REGEN_DISABLED fires just BEFORE lockdown,
+--     ns.inCombat is already true, so that pass lands here) every ARMED
+--     target is left switched ON instead - mouse state freezes with the
+--     lockdown, and a reserved buff that drops mid-fight must already be
+--     clickable by then. From then on only the blocker above is toggled,
+--     which stays legal for the whole fight.
 -- While unlocked every target steps aside, so a drag grabs the bar and not
 -- a cast. Shared with GroupBars.lua.
 function ns.SetTargetActive(t, active)
     active = active and t.placed and not ns.unlocked and true or false
-    if t.active == active then return end
     t.active = active
-    t:EnableMouse(active)
+    local fighting = ns.inCombat or InCombatLockdown()
+    if not InCombatLockdown() then
+        t:EnableMouse((fighting and t.armed) or active)
+    end
+    if t.blocker then
+        -- a driver-hidden target ([combat] hide) takes no clicks anyway;
+        -- its blocker steps aside so the icon underneath gets them directly
+        t.blocker:EnableMouse((fighting and not active and t:IsShown()) or false)
+    end
 end
 
 local targets = {} -- [slot index] = secure click target
@@ -450,13 +511,13 @@ local function EnsureTarget(index)
     t:SetScript("OnEnter", function(self)
         local slot = self.slot
         if slot and slot.spellID then
-            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetSpellByID(slot.spellID)
+            ns.SetBuffTooltip(self, slot.spellID)
             AddClickHints(slot)
             GameTooltip:Show()
         end
     end)
     t:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    ns.AttachBlocker(t)
     targets[index] = t
     ns.ApplyOverlayVisibility(t)
     return t
@@ -522,6 +583,7 @@ local function SyncTargets(visible, shown, inCombat)
             local v = shown[i]
             local mine = v ~= nil and t.entryKey == v.entry.key
             t.slot = mine and icons[i] or nil
+            t.fallbackSlot = v and icons[i] or nil -- blocked clicks reach the icon
             ns.SetTargetActive(t, mine and castNow)
         end
         return
@@ -549,11 +611,13 @@ local function SyncTargets(visible, shown, inCombat)
             ns.ApplyOverlayVisibility(t)
             t.placed = ns.PlaceSecureTarget(t, slot, size)
             t.entryKey = entry.key
+            t.armed = true -- must enter a fight with its mouse already on
+            t.fallbackSlot = nil
             t.slot = shown[i] and slot or nil
             -- incoming buffs cast nothing (they ask in party chat); the icon
             -- identity matches AddVisible so a reserved slot casts the same
             -- line the icon will show
-            local spellID = ns.ClassDB().lastActive[entry.key] or entry.key
+            local spellID = ns.SuggestSpellID(entry)
             t:SetAttribute("spell", (not entry.foreign)
                 and (GetSpellInfo(spellID) or entry.primaryName) or nil)
             ns.SetTargetActive(t, t.slot ~= nil)
@@ -564,6 +628,7 @@ local function SyncTargets(visible, shown, inCombat)
         local t = targets[i]
         if t then
             t.slot, t.entryKey = nil, nil
+            t.armed, t.fallbackSlot = nil, nil
             t:SetAttribute("spell", nil)
             ns.SetTargetActive(t, false)
         end

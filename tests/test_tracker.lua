@@ -207,17 +207,19 @@ test("tbc lines skipped on era, included on tbc", function()
     local eraBoot = T.boot(function(m)
         m.state.class = "MAGE"
         m.state.spellNames = names
-        m.state.spellbook = { "Frost Armor" }
+        m.state.spellbook = { "Frost Armor", "Molten Armor" }
     end)
-    assertFalse(eraBoot.ns.entries[1].names["Molten Armor"], "era: no Molten Armor")
+    assertTrue(eraBoot.ns.entryByKey[30482] == nil, "era: no Molten Armor entry")
 
     local tbcBoot = T.boot(function(m)
         m.WOW_PROJECT_ID = 5
         m.state.class = "MAGE"
         m.state.spellNames = names
-        m.state.spellbook = { "Frost Armor" }
+        m.state.spellbook = { "Frost Armor", "Molten Armor" }
     end)
-    assertTrue(tbcBoot.ns.entries[1].names["Molten Armor"], "tbc: Molten Armor in armor group")
+    local molten = tbcBoot.ns.entryByKey[30482]
+    assertTrue(molten ~= nil, "tbc: Molten Armor entry exists")
+    assertEqual(molten.mutex, "armor", "and joins the armor either/or choice")
 end)
 
 test("test mode previews all tracked entries", function()
@@ -383,6 +385,78 @@ test("dampen/amplify are a mutex: first tracked wins", function()
     for _, v in ipairs(vis) do seen[v.entry.key] = true end
     assertTrue(seen[604], "dampen (first) evaluated")
     assertFalse(seen[1008], "amplify suppressed by mutex")
+end)
+
+-- mage with the armor spells; known = spellbook contents
+local function mageArmorBoot(known, raw)
+    local b = T.boot(function(m)
+        m.state.class = "MAGE"
+        m.state.spellNames = {
+            [168] = "Frost Armor", [7302] = "Ice Armor", [6117] = "Mage Armor",
+        }
+        m.state.spellbook = known
+    end)
+    return raw and b or resetTracking(b)
+end
+
+test("armor line upgrades: highest known member is the identity", function()
+    local b = mageArmorBoot({ "Frost Armor" })
+    assertEqual(b.ns.entryByKey[168].primaryName, "Frost Armor", "pre-30: Frost Armor")
+
+    b = mageArmorBoot({ "Frost Armor", "Ice Armor" })
+    assertEqual(b.ns.entryByKey[168].primaryName, "Ice Armor", "Ice known -> Ice is the face")
+
+    -- a stale leveling memory must not bring Frost back (the user report)
+    b.ns.ClassDB().lastActive[168] = 168
+    track(b, 168)
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(vis[1] and vis[1].spellID, 7302, "missing icon suggests Ice Armor")
+end)
+
+test("armors: frost line default-on, the others an explicit choice", function()
+    -- raw boot, defaults apply (mutexDefault carve-out from mutex opt-in)
+    local b = mageArmorBoot({ "Frost Armor", "Ice Armor", "Mage Armor" }, true)
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1, "exactly one armor nag out of the box")
+    assertEqual(vis[1].spellID, 7302, "and it is the ice line")
+
+    -- the user picks Mage Armor instead
+    b.ns.GetEntryConfig(168).track = false
+    b.ns.GetEntryConfig(6117).track = true
+    vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1)
+    assertEqual(vis[1].spellID, 6117, "mage armor nag")
+
+    -- even a stale double-track shows only one (mutex guard)
+    b.ns.GetEntryConfig(168).track = nil
+    vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1, "mutex: only one armor ever nags")
+
+    -- and an active Mage Armor satisfies its own entry
+    b.ns.GetEntryConfig(168).track = false
+    b.m.state.buffs = { { name = "Mage Armor", duration = 1800, expirationTime = b.m.state.now + 1700 } }
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "chosen armor up -> quiet")
+end)
+
+test("armor split migration carries a Mage Armor user over", function()
+    local b = mageArmorBoot({ "Frost Armor", "Ice Armor", "Mage Armor" }, true)
+    local db = b.ns.ClassDB()
+    -- pre-split saved state: the merged entry remembered Mage Armor
+    db.lastActive[168] = 6117
+    db.armorSplit = nil
+    b.ns.MigrateArmorSplit()
+    assertEqual(b.ns.GetEntryConfig(6117).track, true, "choice moved to Mage Armor")
+    assertEqual(b.ns.GetEntryConfig(168).track, false, "frost line stood down")
+    assertEqual(db.lastActive[6117], 6117, "memory follows the entry")
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1)
+    assertEqual(vis[1].spellID, 6117, "nags about Mage Armor now")
+
+    -- one-time: a later user choice is never overridden
+    b.ns.GetEntryConfig(168).track = nil
+    b.ns.MigrateArmorSplit()
+    assertEqual(b.ns.GetEntryConfig(168).track, nil, "flag keeps it from re-running")
 end)
 
 test("group bars: my buffs on party members, per-member state", function()
