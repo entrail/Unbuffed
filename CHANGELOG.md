@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.4.0 (2026-08-16)
+
+- Russian (ruRU) is now supported: the reminder tooltips, the right-click
+  dismiss menus and the whole settings window are translated, using
+  Blizzard's own in-game wording. Buff names themselves have always come
+  from the game client, so those were already in your language.
+
 ## v1.3.0 (2026-08-14)
 
 - Fixed: click-to-buff broke during combat on current game clients

@@ -146,6 +146,10 @@ return function()
         After = function(_, fn) table.insert(M.__tickers, fn) end,
     }
 
+    -- locale guard at the top of every Locales/*.lua; tests override this
+    -- in setup() (which runs BEFORE the files load) to boot a locale
+    M.GetLocale = function() return "enUS" end
+
     M.UnitClass = function(unit)
         if unit == nil or unit == "player" then return "Localized", M.state.class end
         local i = tostring(unit):match("^party(%d)$")

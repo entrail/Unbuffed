@@ -2,10 +2,11 @@
 ## Title: Unbuffed
 ## Notes: Shows the buffs you don't have: missing or expiring buffs appear as bouncing icons - yours, the ones your party owes you (click to ask in chat), and yours missing on party members (click to buff them).
 ## Author: Entrail09
-## Version: 1.3.0
+## Version: 1.4.0
 ## SavedVariables: UnbuffedDB
 
 Core.lua
+Locales\ruRU.lua
 BuffData.lua
 Tracker.lua
 Display.lua

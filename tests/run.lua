@@ -10,6 +10,7 @@ local buildMocks = dofile(base .. "tests/wow_mock.lua")
 
 local FILES = {
     "Core.lua",
+    "Locales/ruRU.lua",
     "BuffData.lua",
     "Tracker.lua",
     "Display.lua",
@@ -51,6 +52,7 @@ local SUITE_FILES = {
     "test_data.lua",
     "test_tracker.lua",
     "test_click.lua",
+    "test_locales.lua",
 }
 for _, s in ipairs(SUITE_FILES) do
     currentSuite = s
