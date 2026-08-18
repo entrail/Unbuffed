@@ -100,6 +100,8 @@ return function()
         spellNames = {},  -- id -> name
         buffs = {},       -- { {name, duration, expirationTime}, ... }
         party = {},       -- class tokens of party1..4, e.g. { "MAGE" }
+        race = "Human",   -- player raceFile token ("Scourge" = Undead!)
+        partyRaces = {},  -- raceFile tokens of party1..4 (default "Human")
         unitBuffs = {},   -- ["party1"] = { {name,duration,expirationTime,source} }
         unitDead = {},    -- ["party1"] = true
         unitOffline = {}, -- ["party1"] = true
@@ -155,6 +157,16 @@ return function()
         local i = tostring(unit):match("^party(%d)$")
         local token = i and M.state.party[tonumber(i)]
         if token then return "Localized", token end
+        return nil
+    end
+    -- 2nd return = raceFile token, locale-independent like the live API
+    -- (and "Scourge" for Undead there, never "Undead")
+    M.UnitRace = function(unit)
+        if unit == nil or unit == "player" then return "Localized", M.state.race end
+        local i = tostring(unit):match("^party(%d)$")
+        if i and M.state.party[tonumber(i)] then
+            return "Localized", M.state.partyRaces[tonumber(i)] or "Human"
+        end
         return nil
     end
     M.UnitExists = function(unit)

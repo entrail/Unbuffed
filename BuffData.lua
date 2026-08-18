@@ -32,6 +32,12 @@ local _, ns = ...
 --          level, since other players' talents are not inspectable).
 --          Gates incoming buffs: no nagging about Kings when the only
 --          paladin in the party is level 5.
+--   race   raceFile token of the ONLY race that can learn this line
+--          ("Dwarf", "Troll", "Scourge" = Undead; locale-independent,
+--          compared against select(2, UnitRace(unit))). Gates the
+--          incoming side: only a party member of that race counts as a
+--          provider. The own side needs nothing extra - the spellbook
+--          scan already excludes racials the character cannot know.
 
 -- stable iteration order for cross-class features (US-41)
 ns.CLASS_ORDER = { "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" }
@@ -104,6 +110,15 @@ ns.BUFF_LINES = {
         { id = 976,   lvl = 30, dur = 600,  others = true, group = "shadowprot" }, -- Shadow Protection
         { id = 27683, lvl = 56, dur = 1200, others = true, group = "shadowprot", tbc = true }, -- Prayer of Shadow Protection
         { id = 588,   lvl = 12, dur = 600 },                                  -- Inner Fire
+        -- racial lines (trainer-taught, race-locked; IDs + levels verified
+        -- against RankTips TrainData & vendored WhatsTraining, 2026-08-18).
+        -- Era-only race locks: TBC 2.3 opened Fear Ward to all priests
+        -- (the race gate is skipped on the TBC client, see Tracker.lua).
+        -- Feedback (Human) and Elune's Grace (Night Elf) are 15 s combat
+        -- cooldowns, not maintenance buffs -> deliberately not listed.
+        { id = 6346,  lvl = 20, dur = 600, others = true, race = "Dwarf" },   -- Fear Ward
+        { id = 2652,  lvl = 10, dur = 600, race = "Scourge" },                -- Touch of Weakness (Undead)
+        { id = 18137, lvl = 20, dur = 600, race = "Troll" },                  -- Shadowguard
     },
     ROGUE = {
         -- no trackable spellbook buffs (poisons are weapon enchants, US-54)

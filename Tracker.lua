@@ -160,6 +160,29 @@ local function ClassAvailableToMe(class)
     return true
 end
 
+-- Racial lines (line.race): which faction that provider race belongs to.
+-- There is no cross-faction grouping, so the other side's racials can
+-- simply never reach you - drop them like ClassAvailableToMe drops the
+-- opposing faction's class. Covers every race that can be a priest.
+local RACE_FACTION = {
+    Human = "Alliance", Dwarf = "Alliance", NightElf = "Alliance",
+    Scourge = "Horde", Troll = "Horde",
+}
+
+-- can this racial line's provider race group with me at all?
+local function RaceAvailableToMe(race)
+    if not race then return true end
+    local faction = RACE_FACTION[race]
+    return not faction or faction == ns.playerFaction
+end
+
+-- the raceFile token ("Dwarf"/"Scourge"/...) - locale-independent, unlike
+-- UnitRace's first return
+local function UnitRaceToken(unit)
+    if not UnitRace then return nil end
+    return select(2, UnitRace(unit))
+end
+
 -- One-time (v1.3.0): the armor group split into an either/or mutex choice.
 -- A character whose remembered armor now lives in a DIFFERENT entry of the
 -- same mutex (a Mage Armor / Fel Armor user) carries that choice over
@@ -193,7 +216,8 @@ function ns.BuildForeignEntries()
     for _, class in ipairs(ns.CLASS_ORDER) do
         if class ~= ns.playerClass and ClassAvailableToMe(class) then
             for _, line in ipairs(ns.BUFF_LINES[class] or {}) do
-                if line.others and (not line.tbc or ns.isTBC) then
+                if line.others and (not line.tbc or ns.isTBC)
+                    and RaceAvailableToMe(line.race) then
                     local name = GetSpellInfo(line.id)
                     if name then
                         local gkey = line.group and (class .. ":" .. line.group)
@@ -205,6 +229,10 @@ function ns.BuildForeignEntries()
                                 names = {}, idByName = {},
                                 lines = {}, dur = line.dur, others = true,
                                 primaryName = name, icon = GetSpellTexture(line.id),
+                                -- racial provider gate; the race locks are
+                                -- Era data - TBC 2.3 opened Fear Ward to
+                                -- all priests, so the gate is dropped there
+                                race = (not ns.isTBC) and line.race or nil,
                             }
                             if gkey then byGroup[gkey] = entry end
                             list[#list + 1] = entry
@@ -230,6 +258,10 @@ end
 function ns.UpdatePartyClasses()
     local t = {}    -- token -> member COUNT (blessing pool needs the number)
     local lvls = {} -- token -> highest member level (buff level gate)
+    local races = {} -- token -> { raceFile -> highest member level of that
+                     -- race }; racial lines gate on the RIGHT race's level,
+                     -- not the class's highest member (a lvl 60 Troll priest
+                     -- must not vouch for a lvl 10 Dwarf's Fear Ward)
     for i = 1, 4 do
         local unit = "party" .. i
         if UnitExists(unit) then
@@ -238,11 +270,19 @@ function ns.UpdatePartyClasses()
                 t[token] = (t[token] or 0) + 1
                 local lvl = UnitLevel and UnitLevel(unit) or 0
                 if lvl and lvl > (lvls[token] or 0) then lvls[token] = lvl end
+                local race = UnitRaceToken(unit)
+                if race then
+                    races[token] = races[token] or {}
+                    if (lvl or 0) > (races[token][race] or -1) then
+                        races[token][race] = lvl or 0
+                    end
+                end
             end
         end
     end
     ns.partyClasses = t
     ns.partyClassLevel = lvls
+    ns.partyClassRace = races
     if next(t) == nil then
         ns.dismissed = {} -- left the group -> dismissals expire
     end
@@ -253,6 +293,13 @@ end
 -- floor is the best available proxy)
 function ns.ProviderAvailable(entry)
     if not ns.partyClasses[entry.provider] then return false end
+    if entry.race then
+        -- racial line (Fear Ward): only members of the right race count,
+        -- and the level floor must be met by one of THEM
+        local lvl = ((ns.partyClassRace or {})[entry.provider] or {})[entry.race]
+        if not lvl then return false end
+        return not entry.minLvl or lvl >= entry.minLvl
+    end
     if entry.minLvl and ((ns.partyClassLevel or {})[entry.provider] or 0) < entry.minLvl then
         return false
     end
@@ -349,7 +396,11 @@ function ns.ResolveAskUnit(entry)
         local u = "party" .. i
         if UnitExists(u) then
             local _, token = UnitClass(u)
-            if token == entry.provider then units[#units + 1] = u end
+            -- racial line: never ask the wrong-race member of the class
+            if token == entry.provider
+                and (not entry.race or UnitRaceToken(u) == entry.race) then
+                units[#units + 1] = u
+            end
         end
     end
     if #units <= 1 then return units[1] end
@@ -462,7 +513,11 @@ local function ProviderInRange(entry)
         local u = "party" .. i
         if UnitExists(u) then
             local _, token = UnitClass(u)
-            if token == entry.provider and UnitNearby(u) then return true end
+            -- racial line: only the right-race member's range counts
+            if token == entry.provider and UnitNearby(u)
+                and (not entry.race or UnitRaceToken(u) == entry.race) then
+                return true
+            end
         end
     end
     return false

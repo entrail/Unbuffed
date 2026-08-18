@@ -675,6 +675,151 @@ test("ticker and UNIT_AURA drive a display refresh without errors", function()
     assertTrue(true)
 end)
 
+-- ---------------------------------------------------------------- racials
+
+local RACIAL_NAMES = {
+    [1243] = "Power Word: Fortitude",
+    [6346] = "Fear Ward",
+    [2652] = "Touch of Weakness",
+    [18137] = "Shadowguard",
+}
+
+test("priest racials: the spellbook gates the own side by race", function()
+    -- dwarf priest KNOWS Fear Ward -> tracked like any own buff
+    local b = T.boot(function(m)
+        m.state.class = "PRIEST"
+        m.state.race = "Dwarf"
+        m.state.spellNames = RACIAL_NAMES
+        m.state.spellbook = { "Power Word: Fortitude", "Fear Ward" }
+    end)
+    local fw = b.ns.entryByKey[6346]
+    assertTrue(fw ~= nil, "dwarf priest: Fear Ward entry")
+    assertEqual(fw.dur, 600, "10 min duration")
+    assertTrue(fw.others, "castable on others")
+
+    -- troll priest: Fear Ward is simply not in the book -> no entry,
+    -- while the troll's own racial resolves normally
+    local b2 = T.boot(function(m)
+        m.state.class = "PRIEST"
+        m.state.race = "Troll"
+        m.state.spellNames = RACIAL_NAMES
+        m.state.spellbook = { "Power Word: Fortitude", "Shadowguard" }
+    end)
+    assertTrue(b2.ns.entryByKey[6346] == nil, "troll priest: no Fear Ward entry")
+    assertTrue(b2.ns.entryByKey[18137] ~= nil, "troll priest: Shadowguard tracked")
+end)
+
+test("incoming Fear Ward needs a DWARF priest, not any priest", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[6346] = "Fear Ward"
+        m.state.party = { "PRIEST" }
+        m.state.partyRaces = { "Troll" }
+    end)
+    track(b, 6346)
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "troll priest is no provider")
+
+    b.m.state.partyRaces = { "Dwarf" }
+    b.m.Fire("GROUP_ROSTER_UPDATE")
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1, "dwarf priest -> armed")
+    assertEqual(vis[1].entry.key, 6346)
+    assertTrue(vis[1].foreign, "incoming buff")
+
+    -- the level floor must be met by the DWARF - a high-level priest of
+    -- the wrong race must not vouch for a low-level dwarf
+    b.m.state.party = { "PRIEST", "PRIEST" }
+    b.m.state.partyRaces = { "Dwarf", "Troll" }
+    b.m.state.partyLevels = { 10, 60 }
+    b.m.Fire("GROUP_ROSTER_UPDATE")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "lvl 10 dwarf: no Fear Ward yet")
+
+    b.m.state.partyLevels = { 20, 60 }
+    b.m.Fire("GROUP_ROSTER_UPDATE")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "lvl 20 dwarf -> armed")
+end)
+
+test("racial ask targets the right-race member of the class", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[6346] = "Fear Ward"
+        m.state.party = { "PRIEST", "PRIEST" }
+        m.state.partyRaces = { "Troll", "Dwarf" }
+    end)
+    track(b, 6346)
+    local fw
+    for _, e in ipairs(b.ns.foreignEntries) do
+        if e.key == 6346 then fw = e end
+    end
+    assertTrue(fw ~= nil, "foreign Fear Ward entry")
+    assertEqual(fw.race, "Dwarf", "race carried onto the entry")
+    assertEqual(b.ns.ResolveAskUnit(fw), "party2", "asks the dwarf, not the troll")
+
+    -- where=range: only the DWARF's range counts in the open world
+    track(b, 6346, { where = "range" })
+    b.m.state.unitRange.party2 = false
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "dwarf out of range -> quiet")
+    b.m.state.unitRange.party2 = true
+    b.m.state.unitRange.party1 = false -- the troll's range is irrelevant
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "dwarf in range -> nag")
+end)
+
+test("Touch of Weakness: self-only, and the token is 'Scourge'", function()
+    -- data must carry the raceFile token "Scourge" - UnitRace never
+    -- returns "Undead" on any client locale
+    local tow
+    local b = T.boot(function(m)
+        m.state.class = "PRIEST"
+        m.state.race = "Scourge"
+        m.state.faction = "Horde"
+        m.state.spellNames = RACIAL_NAMES
+        m.state.spellbook = { "Touch of Weakness" }
+    end)
+    for _, line in ipairs(b.ns.BUFF_LINES.PRIEST) do
+        if line.id == 2652 then tow = line end
+    end
+    assertTrue(tow ~= nil, "Touch of Weakness line present")
+    assertEqual(tow.race, "Scourge", "raceFile token, not 'Undead'")
+    assertTrue(not tow.others, "self maintenance buff, never an incoming nag")
+
+    -- undead priest tracks it like any own buff (default-on)
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(#vis, 1, "missing out of the box")
+    assertEqual(vis[1].entry.key, 2652)
+    b.m.state.buffs = { { name = "Touch of Weakness", duration = 600, expirationTime = b.m.state.now + 500 } }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "active -> quiet")
+
+    -- and it never becomes a foreign entry for anyone (self-only)
+    local b2 = druidBoot(function(m)
+        m.state.spellNames[2652] = "Touch of Weakness"
+        m.state.faction = "Horde"
+    end)
+    for _, e in ipairs(b2.ns.foreignEntries) do
+        assertTrue(e.key ~= 2652, "no foreign Touch of Weakness")
+    end
+end)
+
+test("opposing faction's racials are not even listed (era)", function()
+    -- horde character: no dwarves in your groups, ever -> no Fear Ward row
+    local function hasFearWard(b)
+        for _, e in ipairs(b.ns.foreignEntries) do
+            if e.key == 6346 then return true end
+        end
+        return false
+    end
+    local horde = T.boot(function(m)
+        m.state.class = "WARRIOR"
+        m.state.faction = "Horde"
+        m.state.spellNames = { [6346] = "Fear Ward" }
+    end)
+    assertFalse(hasFearWard(horde), "era horde: no Fear Ward entry")
+
+    local alliance = T.boot(function(m)
+        m.state.class = "WARRIOR"
+        m.state.faction = "Alliance"
+        m.state.spellNames = { [6346] = "Fear Ward" }
+    end)
+    assertTrue(hasFearWard(alliance), "era alliance: Fear Ward listed")
+end)
+
 test("heartbeat ticker registers at login (live-client regression)", function()
     -- on the era client a failed RegisterEvent once aborted OnLogin before
     -- the ticker was created -> frozen countdowns and stale buff state
