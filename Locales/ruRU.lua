@@ -4,6 +4,8 @@ local L = ns.L
 
 -- Reminder icons: click hints, dismiss menu, chat feedback (Display.lua)
 L["buff(s) dismissed - back when you leave the group, or via Restore in /unbuffed."] = "— столько эффектов скрыто; вернутся, когда вы покинете группу, или через «Вернуть» в /unbuffed."
+L["Click: apply it to your weapon"] = "Щелчок: нанести на оружие"
+L["Click: apply it to your weapon (out of combat)"] = "Щелчок: нанести на оружие (вне боя)"
 L["Click: ask for this buff in party chat"] = "Щелчок: попросить об этом эффекте в чате группы"
 L["Click: cast it on yourself"] = "Щелчок: наложить его на себя"
 L["Click: cast it on yourself (out of combat)"] = "Щелчок: наложить его на себя (вне боя)"

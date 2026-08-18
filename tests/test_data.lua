@@ -41,6 +41,35 @@ test("groups have consistent flavor reachability", function()
     end
 end)
 
+test("weapon lines: per-slot mutex choice is well-formed", function()
+    -- US-54: every weapon line must join a mutex (the per-slot either/or
+    -- choice) with exactly ONE default member, and poison lines need their
+    -- ranked item-id list for the click-to-apply macro
+    local b = T.boot()
+    for class, lines in pairs(b.ns.BUFF_LINES) do
+        local defaults = {}
+        for i, line in ipairs(lines) do
+            if line.weapon then
+                local where = class .. "[" .. i .. "]"
+                assertTrue(type(line.mutex) == "string", where .. " weapon line without mutex")
+                assertTrue(line.dur > 0, where .. " weapon line without duration")
+                if line.mutexDefault then
+                    defaults[line.mutex] = (defaults[line.mutex] or 0) + 1
+                end
+                if line.items then
+                    assertTrue(#line.items > 0, where .. " empty items list")
+                    for _, id in ipairs(line.items) do
+                        assertTrue(type(id) == "number" and id > 0, where .. " bad item id")
+                    end
+                end
+            end
+        end
+        for mutex, n in pairs(defaults) do
+            assertEqual(n, 1, class .. " mutex '" .. mutex .. "' default count")
+        end
+    end
+end)
+
 test("DefaultWarn follows the duration tiers", function()
     local b = T.boot()
     local warn = b.ns.DefaultWarn

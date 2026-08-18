@@ -77,6 +77,125 @@ local function SpellbookNames()
     return names
 end
 
+------------------------------------------------------------------------
+-- US-54: weapon temp enchants (shaman imbues, rogue poisons)
+------------------------------------------------------------------------
+
+-- Weapon lines are not auras: presence and remaining time come from
+-- GetWeaponEnchantInfo(), per weapon SLOT. One entry per line per EQUIPPED
+-- weapon slot is generated here, keyed "mh:<id>"/"oh:<id>" (the spell id
+-- alone cannot key both slots). The per-slot mutex makes the imbues (and
+-- poisons) the same either/or choice as Dampen/Amplify: ANY temp enchant
+-- on the slot satisfies every member, and the one the user ticks is the
+-- preferred one - its icon and its cast on a click.
+local WEAPON_SLOTS = {
+    { slot = "mh", inv = 16 },
+    { slot = "oh", inv = 17 },
+}
+
+-- slot 17 can also hold a shield or a held-in-off-hand frill; only an
+-- actual weapon takes a temp enchant
+local OH_WEAPON_LOC = { INVTYPE_WEAPON = true, INVTYPE_WEAPONOFFHAND = true }
+
+local function SlotHasWeapon(inv)
+    if not GetInventoryItemID then return false end
+    local itemID = GetInventoryItemID("player", inv)
+    if not itemID then return false end
+    if inv == 16 then return true end -- the main-hand slot only fits weapons
+    -- GetItemInfoInstant reads the local item DB - unlike GetItemInfo it
+    -- never returns nil for a valid id, so no server-cache retry is needed
+    local equipLoc
+    if GetItemInfoInstant then
+        equipLoc = select(4, GetItemInfoInstant(itemID))
+    elseif GetItemInfo then
+        equipLoc = select(9, GetItemInfo(itemID))
+    end
+    return OH_WEAPON_LOC[equipLoc] or false
+end
+
+local function BuildWeaponEntries(data, book, entries, byKey)
+    for _, ws in ipairs(WEAPON_SLOTS) do
+        if SlotHasWeapon(ws.inv) then
+            for _, line in ipairs(data) do
+                if line.weapon and (not line.tbc or ns.isTBC) then
+                    local name = GetSpellInfo(line.id)
+                    -- the usual spellbook gate: shaman imbues and the
+                    -- rogues' poison-CRAFTING spells all live in the book,
+                    -- so knowing the craft spell = having trained the
+                    -- poison (nothing shows before the level-20 quest)
+                    if name and book[name] then
+                        local entry = {
+                            key = ws.slot .. ":" .. line.id, -- per-slot config key
+                            weapon = ws.slot, invSlot = ws.inv,
+                            item = line.items and true or nil,
+                            mutex = line.mutex and (line.mutex .. ":" .. ws.slot) or nil,
+                            mutexDefault = line.mutexDefault,
+                            names = { [name] = true },
+                            idByName = { [name] = line.id },
+                            lines = { line },
+                            dur = line.dur, others = false,
+                            minLvl = line.lvl,
+                            known = true,
+                            primaryName = name, primaryID = line.id,
+                            icon = GetSpellTexture(line.id),
+                        }
+                        entries[#entries + 1] = entry
+                        byKey[entry.key] = entry
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- state of one weapon entry: GetWeaponEnchantInfo returns REMAINING
+-- milliseconds (not an end time), no name and fires no event on expiry -
+-- the 1 s heartbeat below is the poll that catches the countdown.
+function ns.EvaluateWeaponEntry(entry, cfg)
+    if not GetWeaponEnchantInfo then return "ok", nil end
+    if not SlotHasWeapon(entry.invSlot) then return "ok", nil end -- swap raced the rebuild
+    local hasMH, mhExp, _, _, hasOH, ohExp = GetWeaponEnchantInfo()
+    local has, exp = hasMH, mhExp
+    if entry.weapon == "oh" then has, exp = hasOH, ohExp end
+    if not has then return "missing", nil end
+    local remaining = exp and exp > 0 and (exp / 1000) or nil
+    local warn = ns.WarnThreshold(entry, cfg)
+    if warn > 0 and remaining and remaining <= warn then
+        return "expiring", remaining
+    end
+    return "ok", remaining
+end
+
+-- Click-to-apply for the poisons: the carried poisons outrank the rank-1
+-- data id (a 60 rogue owns Instant Poison VI, not I), so the macro uses
+-- the HIGHEST carried rank of the line - and with none in the bags there
+-- is nothing to arm at all. line.items is ordered low -> high rank.
+local function BestCarriedRank(items)
+    local numSlots = C_Container and C_Container.GetContainerNumSlots or GetContainerNumSlots
+    local itemAt = C_Container and C_Container.GetContainerItemID or GetContainerItemID
+    if not (numSlots and itemAt) then return nil end
+    local rankOf = {}
+    for i, id in ipairs(items or {}) do rankOf[id] = i end
+    local best, bestRank
+    for bag = 0, 4 do
+        for s = 1, numSlots(bag) or 0 do
+            local id = itemAt(bag, s)
+            local r = id and rankOf[id]
+            if r and (not bestRank or r > bestRank) then bestRank, best = r, id end
+        end
+    end
+    return best
+end
+
+function ns.WeaponUseMacro(entry)
+    local line = entry.lines and entry.lines[1]
+    local itemID = line and BestCarriedRank(line.items)
+    if not itemID then return nil end
+    -- "/use item:<id>" needs no (localized, rank-suffixed) item name;
+    -- the second /use targets the entry's weapon slot
+    return string.format("/use item:%d\n/use %d", itemID, entry.invSlot or 16)
+end
+
 -- Build ns.entries from BUFF_LINES[class]: flavor-filtered, grouped, and
 -- gated to lines the character knows (by localized name, resolved from the
 -- rank-1 spell ID - locale-safe, rank-independent).
@@ -87,7 +206,7 @@ function ns.BuildEntries()
     local entries, byKey, byGroup = {}, {}, {}
 
     for _, line in ipairs(data) do
-        if not line.tbc or ns.isTBC then
+        if (not line.tbc or ns.isTBC) and not line.weapon then
             local name = GetSpellInfo(line.id)
             if name then
                 local entry = line.group and byGroup[line.group]
@@ -137,6 +256,9 @@ function ns.BuildEntries()
             end
         end
     end
+
+    -- US-54: weapon temp-enchant entries, one per line per equipped slot
+    BuildWeaponEntries(data, book, entries, byKey)
 
     -- keep only entries the character can actually cast
     local known = {}
@@ -637,7 +759,13 @@ local function EvalList(visible, entries, auras, isForeign)
             if seenMutex[entry.mutex] then eligible = false else seenMutex[entry.mutex] = true end
         end
         if eligible then
-            local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras)
+            local state, remaining, activeID
+            if entry.weapon then
+                -- temp enchants live on the weapon, not in the aura list
+                state, remaining = ns.EvaluateWeaponEntry(entry, cfg)
+            else
+                state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras)
+            end
             if state == "missing" and entry.pool and not poolAllowed[entry.key] then
                 state = "ok" -- pool budget exhausted -> suppressed
             end
@@ -842,7 +970,14 @@ ns.OnLogin(function()
         elseif event == "GROUP_ROSTER_UPDATE" then
             ns.UpdatePartyClasses()
             ns.RefreshTracker()
-        else -- SPELLS_CHANGED (also fires when learning a spell)
+        elseif event == "UNIT_INVENTORY_CHANGED" then
+            -- fires for bags too; only the player's equipment matters here
+            if unit == "player" then
+                ns.BuildEntries()
+                ns.RefreshTracker()
+            end
+        else -- SPELLS_CHANGED (also fires when learning a spell),
+             -- PLAYER_EQUIPMENT_CHANGED (weapon swap -> per-slot entries)
             ns.BuildEntries()
             ns.RefreshTracker()
         end
@@ -864,4 +999,9 @@ ns.OnLogin(function()
     tryRegister("PLAYER_REGEN_DISABLED")
     tryRegister("PLAYER_REGEN_ENABLED")
     tryRegister("GROUP_ROSTER_UPDATE")
+    -- US-54: equipment swaps change which weapon-slot entries exist; expiry
+    -- itself fires NO event - the heartbeat above is the poll. Guarded like
+    -- the rest: RegisterEvent THROWS on events this client has removed.
+    tryRegister("PLAYER_EQUIPMENT_CHANGED")
+    tryRegister("UNIT_INVENTORY_CHANGED")
 end)
