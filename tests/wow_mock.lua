@@ -108,6 +108,11 @@ return function()
         combat = false,
         inInstance = false,
         unitRange = {},   -- ["party1"] = false: member out of range (default in)
+        -- US-54 weapon temp enchants
+        inventory = {},      -- [16]/[17] = equipped item id
+        items = {},          -- [itemID] = { name=, equipLoc=, ... }
+        bags = {},           -- ordered item ids "in bag 0" (poison macro scan)
+        weaponEnchants = {}, -- mh/oh = { remainingMs=, charges=, enchantID= }
     }
     M.__chat = {}         -- SendChatMessage capture: { {msg, channel}, ... }
 
@@ -184,6 +189,33 @@ return function()
     M.GetSpellBookItemName = function(i) return M.state.spellbook[i] end
     M.GetSpellInfo = function(id) return M.state.spellNames[id] end
     M.GetSpellTexture = function(id) return "tex:" .. tostring(id) end
+
+    -- US-54: weapon temp enchants + the inventory/item lookups gating them.
+    -- Expirations are REMAINING milliseconds, like the live API.
+    M.GetWeaponEnchantInfo = function()
+        local w = M.state.weaponEnchants
+        local mh, oh = w.mh, w.oh
+        return mh and true or false, mh and mh.remainingMs, mh and (mh.charges or 0), mh and mh.enchantID,
+            oh and true or false, oh and oh.remainingMs, oh and (oh.charges or 0), oh and oh.enchantID
+    end
+    M.GetInventoryItemID = function(_, slot) return M.state.inventory[slot] end
+    M.GetItemInfoInstant = function(id) -- local item DB: never nil for a valid id
+        local it = M.state.items[id]
+        if not it then return nil end
+        return id, it.type or "Weapon", it.subType or "", it.equipLoc, it.icon or ("itex:" .. id)
+    end
+    M.GetItemInfo = function(id) -- server-cached: nil until the item was seen
+        local it = M.state.items[id]
+        if not it or it.uncached then return nil end
+        return it.name or ("Item" .. id), "link", 1, 1, 1, it.type, it.subType,
+            20, it.equipLoc, it.icon
+    end
+    M.C_Container = {
+        GetContainerNumSlots = function(bag) return bag == 0 and #M.state.bags or 0 end,
+        GetContainerItemID = function(bag, slot)
+            return bag == 0 and M.state.bags[slot] or nil
+        end,
+    }
 
     M.UnitBuff = function(unit, i)
         local list = (unit == nil or unit == "player") and M.state.buffs

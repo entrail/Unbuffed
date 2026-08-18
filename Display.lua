@@ -305,6 +305,11 @@ local function AddClickHints(slot)
         GameTooltip:AddLine(ns.CombatDismissAllowed()
             and L["Right-click: dismiss options"]
             or L["Right-click: dismiss options (out of combat)"], 0.6, 0.9, 0.6)
+    elseif slot.weapon then
+        -- US-54: imbues/poisons go onto the weapon, not onto the player
+        GameTooltip:AddLine(ns.CombatCastAllowed()
+            and L["Click: apply it to your weapon"]
+            or L["Click: apply it to your weapon (out of combat)"], 0.6, 0.9, 0.6)
     else
         GameTooltip:AddLine(ns.CombatCastAllowed()
             and L["Click: cast it on yourself"]
@@ -616,10 +621,22 @@ local function SyncTargets(visible, shown, inCombat)
             t.slot = shown[i] and slot or nil
             -- incoming buffs cast nothing (they ask in party chat); the icon
             -- identity matches AddVisible so a reserved slot casts the same
-            -- line the icon will show
-            local spellID = ns.SuggestSpellID(entry)
-            t:SetAttribute("spell", (not entry.foreign)
-                and (GetSpellInfo(spellID) or entry.primaryName) or nil)
+            -- line the icon will show. Rogue poisons (US-54) are ITEMS: a
+            -- click uses the best carried rank on the entry's weapon slot
+            -- via a macro (the party bars' pattern) - with none in the bags
+            -- there is nothing to arm and the click just falls through.
+            if entry.item then
+                local macro = ns.WeaponUseMacro(entry)
+                t:SetAttribute("spell", nil)
+                t:SetAttribute("type", macro and "macro" or "spell")
+                t:SetAttribute("macrotext", macro)
+            else
+                local spellID = ns.SuggestSpellID(entry)
+                t:SetAttribute("type", "spell")
+                t:SetAttribute("macrotext", nil)
+                t:SetAttribute("spell", (not entry.foreign)
+                    and (GetSpellInfo(spellID) or entry.primaryName) or nil)
+            end
             ns.SetTargetActive(t, t.slot ~= nil)
         end
     end
@@ -629,7 +646,9 @@ local function SyncTargets(visible, shown, inCombat)
         if t then
             t.slot, t.entryKey = nil, nil
             t.armed, t.fallbackSlot = nil, nil
+            t:SetAttribute("type", "spell")
             t:SetAttribute("spell", nil)
+            t:SetAttribute("macrotext", nil)
             ns.SetTargetActive(t, false)
         end
     end
@@ -652,6 +671,7 @@ function ns.UpdateDisplay(visible)
             slot.entryKey = v.entry.key
             slot.provider = v.entry.provider
             slot.foreign = v.foreign or nil
+            slot.weapon = v.entry.weapon or nil -- US-54: weapon-slot entry
             slot.buffName = GetSpellInfo(slot.spellID) or v.entry.primaryName
             slot.art.tex:SetTexture(v.icon or v.entry.icon)
             slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(10, c.size * 0.4), "OUTLINE")

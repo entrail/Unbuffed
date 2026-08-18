@@ -51,6 +51,7 @@ _G.UB_TEST = {
 local SUITE_FILES = {
     "test_data.lua",
     "test_tracker.lua",
+    "test_weapons.lua",
     "test_click.lua",
     "test_locales.lua",
 }

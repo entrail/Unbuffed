@@ -27,6 +27,11 @@ local _, ns = ...
 --   others true = castable on other players (unused by the MVP, feeds the
 --          group scope US-40/41 later)
 --   tbc    true = TBC-only line, skipped on the Era client
+--   weapon true = weapon TEMP-ENCHANT line (US-54): not an aura - state is
+--          read from GetWeaponEnchantInfo(), and one entry per EQUIPPED
+--          weapon slot is generated at build time (mutex works per slot)
+--   items  weapon lines only: the applicable poison ITEM ids, low -> high
+--          rank, for the click-to-apply macro (best carried rank wins)
 --   lvl    level at which rank 1 is learnable (trainer level, verified
 --          against WhatsTraining; talent buffs use the MINIMUM possible
 --          level, since other players' talents are not inspectable).
@@ -106,12 +111,37 @@ ns.BUFF_LINES = {
         { id = 588,   lvl = 12, dur = 600 },                                  -- Inner Fire
     },
     ROGUE = {
-        -- no trackable spellbook buffs (poisons are weapon enchants, US-54)
+        -- US-54 weapon poisons: identity is the poison-CRAFTING spell id
+        -- (rank 1) - it lives in the spellbook, so the standard known-gate
+        -- doubles as "has trained this poison" (the level-20 quest grants
+        -- the first craft spells; nothing shows before that). The APPLIED
+        -- poison is an item: `items` feeds the click-to-apply macro.
+        -- lvl/craft-spell ids verified against WhatsTraining, item ids
+        -- against AtlasLootClassic recipe data (2026-08-18).
+        { id = 8681,  lvl = 20, dur = 1800, weapon = true, mutex = "poison", mutexDefault = true,
+          items = { 6947, 6949, 6950, 8926, 8927, 8928 } },                   -- Instant Poison
+        { id = 2835,  lvl = 30, dur = 1800, weapon = true, mutex = "poison",
+          items = { 2892, 2893, 8984, 8985, 20844 } },                        -- Deadly Poison
+        { id = 3420,  lvl = 20, dur = 1800, weapon = true, mutex = "poison",
+          items = { 3775, 3776 } },                                           -- Crippling Poison
+        { id = 5763,  lvl = 24, dur = 1800, weapon = true, mutex = "poison",
+          items = { 5237, 6951, 9186 } },                                     -- Mind-numbing Poison
+        { id = 13220, lvl = 32, dur = 1800, weapon = true, mutex = "poison",
+          items = { 10918, 10920, 10921, 10922 } },                           -- Wound Poison
     },
     SHAMAN = {
         { id = 324,   lvl = 8,  dur = 600, group = "shield" },                -- Lightning Shield
         { id = 24398, lvl = 62, dur = 600, group = "shield", tbc = true },    -- Water Shield
         { id = 974,   lvl = 50, dur = 600, others = true, tbc = true, talent = true }, -- Earth Shield (41-pt resto talent)
+        -- US-54 weapon imbues: cast onto the weapon, tracked per equipped
+        -- slot via GetWeaponEnchantInfo (see the ROGUE poisons above);
+        -- mutex-style pick of the preferred imbue per slot, Rockbiter
+        -- (the level-1 imbue) stays the default. Ids/levels verified
+        -- against WhatsTraining (2026-08-18).
+        { id = 8017, lvl = 1,  dur = 300, weapon = true, mutex = "imbue", mutexDefault = true }, -- Rockbiter Weapon
+        { id = 8024, lvl = 10, dur = 300, weapon = true, mutex = "imbue" }, -- Flametongue Weapon
+        { id = 8033, lvl = 20, dur = 300, weapon = true, mutex = "imbue" }, -- Frostbrand Weapon
+        { id = 8232, lvl = 30, dur = 300, weapon = true, mutex = "imbue" }, -- Windfury Weapon
     },
     WARLOCK = {
         -- same shape as the mage armors: Skin -> Demon Armor upgrades in

@@ -275,7 +275,9 @@ local function CreateRow(index)
         local e = self.entry
         if e then
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-            GameTooltip:SetSpellByID(e.key)
+            -- weapon entries (US-54) carry a string key ("mh:8017"), the
+            -- rank-1 spell id lives in primaryID instead
+            GameTooltip:SetSpellByID(e.weapon and e.primaryID or e.key)
             if e.minLvl and e.minLvl > 1 then
                 GameTooltip:AddLine(format(L["Learnable from level %d."], e.minLvl), 0.7, 0.7, 0.7)
             end
@@ -479,7 +481,15 @@ local function FillRow(row, entry, isForeign)
     -- compact orange * = talent-granted (explained in the row tooltip);
     -- a text tag proved too wide and collided with the Grp column
     local marker = entry.talent and "|cffff9b55*|r" or ""
-    local text = entry.primaryName .. marker .. DurationHint(entry)
+    -- US-54: weapon entries tag their slot (client-localized equip-loc
+    -- names) - a dual-wielder gets two otherwise identical poison rows
+    local slotTag = ""
+    if entry.weapon == "mh" then
+        slotTag = format(" |cff9ecbff(%s)|r", INVTYPE_WEAPONMAINHAND or "MH")
+    elseif entry.weapon == "oh" then
+        slotTag = format(" |cff9ecbff(%s)|r", INVTYPE_WEAPONOFFHAND or "OH")
+    end
+    local text = entry.primaryName .. marker .. slotTag .. DurationHint(entry)
     if isForeign then
         local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry.provider]
         local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
