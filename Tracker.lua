@@ -151,20 +151,78 @@ end
 -- state of one weapon entry: GetWeaponEnchantInfo returns REMAINING
 -- milliseconds (not an end time), no name and fires no event on expiry -
 -- the 1 s heartbeat below is the poll that catches the countdown.
+--
+-- Hysteresis (live report 2026-08-19): a Rockbiter icon that showed at the
+-- 15 s threshold vanished around 5-7 s and came back at 2-3 s. Nothing in
+-- this pipeline is time-varying except the API reading itself, so a
+-- momentary bad reading (nil/0 expiration, or a jump above the threshold
+-- while the enchant is still there) is the only explanation. Once an
+-- entry is EXPIRING it therefore stays expiring, counting down locally
+-- from the last good reading, until the enchant is really gone (has =
+-- false) or the reading is a plausible RECAST (well above both the
+-- threshold and the projection - only a fresh cast makes the remaining
+-- time go UP). /unbuffed wdebug logs the raw readings to chat.
+local RECAST_MARGIN = 10 -- seconds a reading must exceed the projection by
+local weaponHold = {}    -- entry.key -> { t = GetTime(), rem = seconds }
+
+local function WeaponDebug(entry, has, exp, verdict, remaining)
+    if not (ns.db and ns.db.weaponDebug) then return end
+    print(string.format("Unbuffed wdebug %s: has=%s exp=%s -> %s%s", entry.key,
+        tostring(has), tostring(exp), verdict,
+        remaining and string.format(" (%.1fs)", remaining) or ""))
+end
+
 function ns.EvaluateWeaponEntry(entry, cfg)
     if not GetWeaponEnchantInfo then return "ok", nil end
-    if not SlotHasWeapon(entry.invSlot) then return "ok", nil end -- swap raced the rebuild
+    if not SlotHasWeapon(entry.invSlot) then -- swap raced the rebuild
+        WeaponDebug(entry, nil, nil, "ok/NO WEAPON IN SLOT")
+        return "ok", nil
+    end
     local hasMH, mhExp, _, _, hasOH, ohExp = GetWeaponEnchantInfo()
     local has, exp = hasMH, mhExp
     if entry.weapon == "oh" then has, exp = hasOH, ohExp end
-    if not has then return "missing", nil end
+    if not has then
+        weaponHold[entry.key] = nil
+        WeaponDebug(entry, has, exp, "missing")
+        return "missing", nil
+    end
     local remaining = exp and exp > 0 and (exp / 1000) or nil
     local warn = ns.WarnThreshold(entry, cfg)
+    local hold = weaponHold[entry.key]
+    if hold then
+        local now = GetTime()
+        local projected = math.max(0, hold.rem - (now - hold.t))
+        -- a recast always resets to the FULL duration; anything short of
+        -- half of it (or, without a known duration, the threshold plus a
+        -- margin) is a glitch reading, however far it jumped
+        local recastFloor = math.max(warn + RECAST_MARGIN, (entry.dur or 0) * 0.5)
+        if remaining and remaining > recastFloor and remaining > projected + RECAST_MARGIN then
+            weaponHold[entry.key] = nil -- recast: fall through to a fresh verdict
+        elseif warn > 0 and remaining and remaining <= warn then
+            -- good reading while held: re-anchor the countdown to it
+            weaponHold[entry.key] = { t = now, rem = remaining }
+            WeaponDebug(entry, has, exp, "expiring", remaining)
+            return "expiring", remaining
+        else
+            -- glitchy reading (nil / 0 / a jump): keep the icon, count locally
+            WeaponDebug(entry, has, exp, "expiring/HELD", projected)
+            return "expiring", projected
+        end
+    end
     if warn > 0 and remaining and remaining <= warn then
+        weaponHold[entry.key] = { t = GetTime(), rem = remaining }
+        WeaponDebug(entry, has, exp, "expiring", remaining)
         return "expiring", remaining
+    end
+    if ns.db and ns.db.weaponDebug and remaining and remaining <= warn + 10 then
+        WeaponDebug(entry, has, exp, "ok", remaining) -- the approach to the threshold
     end
     return "ok", remaining
 end
+
+-- tests: forget held countdowns (a hold on a swapped weapon is harmless:
+-- no enchant clears it, a fresh enchant takes the recast branch)
+function ns.ResetWeaponHold() weaponHold = {} end
 
 -- Click-to-apply for the poisons: the carried poisons outrank the rank-1
 -- data id (a 60 rogue owns Instant Poison VI, not I), so the macro uses

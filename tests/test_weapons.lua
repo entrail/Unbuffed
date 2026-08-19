@@ -187,3 +187,62 @@ test("rogue: click macro uses the best carried rank on the right slot", function
     assertTrue(mh.__attr.macrotext == nil, "no carried poison -> no macro")
     assertEqual(mh.__attr.type, "spell", "and the target casts nothing")
 end)
+
+-- Live report 2026-08-19: Rockbiter warned at 15 s, vanished around 5-7 s
+-- and came back at 2-3 s -> a momentary bad API reading. Once expiring,
+-- the entry must STAY expiring (counting down locally) through nil / 0 /
+-- jumped readings, until the enchant is gone or genuinely recast.
+test("shaman: expiring state survives glitchy GetWeaponEnchantInfo readings", function()
+    local b = shamanBoot()
+    b.ns.ResetWeaponHold()
+    b.ns.GetEntryConfig("mh:8017").warn = 15
+    local w = b.m.state.weaponEnchants
+    local function state()
+        local vis = b.ns.ComputeVisible(b.m.state.now)
+        return vis[1] and vis[1].state, vis[1] and vis[1].remaining
+    end
+
+    b.m.state.now = 1000
+    w.mh = { remainingMs = 14000 }
+    local s, r = state()
+    assertEqual(s, "expiring", "14 s < 15 s warn")
+
+    -- glitch 1: expiration reads 0 while the enchant is still there
+    b.m.state.now = 1007
+    w.mh = { remainingMs = 0 }
+    s, r = state()
+    assertEqual(s, "expiring", "0 ms reading must not drop the icon")
+    assertEqual(math.floor(r), 7, "held countdown continues locally (14 - 7)")
+
+    -- glitch 2: expiration jumps above the threshold - not a recast, a real
+    -- one resets to the full 300 s (recast floor = half the duration)
+    b.m.state.now = 1008
+    w.mh = { remainingMs = 20000 }
+    s = state()
+    assertEqual(s, "expiring", "20 s reading (well below half the duration) is not a recast")
+
+    -- good reading again re-anchors the countdown
+    b.m.state.now = 1011
+    w.mh = { remainingMs = 3000 }
+    s, r = state()
+    assertEqual(s, "expiring")
+    assertEqual(math.floor(r), 3, "back to the API value")
+
+    -- enchant really gone -> missing, hold cleared
+    b.m.state.now = 1014
+    w.mh = nil
+    assertEqual(state(), "missing")
+
+    -- fresh cast: full duration is clearly a recast -> quiet, hold cleared
+    b.m.state.now = 1015
+    w.mh = { remainingMs = 300000 }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "recast -> quiet")
+
+    -- and a recast DURING a hold is recognized too
+    b.m.state.now = 1300
+    w.mh = { remainingMs = 10000 }
+    assertEqual(state(), "expiring")
+    b.m.state.now = 1301
+    w.mh = { remainingMs = 299000 }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "recast while held -> quiet")
+end)

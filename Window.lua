@@ -1231,6 +1231,10 @@ ns.OnLogin(function()
         msg = (msg or ""):lower():match("^%s*(.-)%s*$")
         if msg == "debug" then
             ns.Safecall(PrintDebug)
+        elseif msg == "wdebug" then
+            -- US-54 diagnostics: raw GetWeaponEnchantInfo readings to chat
+            ns.db.weaponDebug = not ns.db.weaponDebug or nil
+            print("Unbuffed: weapon enchant debug " .. (ns.db.weaponDebug and "ON" or "OFF"))
         else
             ToggleWindow()
         end
