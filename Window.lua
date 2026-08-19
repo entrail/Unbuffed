@@ -246,7 +246,7 @@ local function CreateRow(index)
         L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near, group bars: the member; your own buffs on yourself always count)."])
 
     row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
-    row.warn:SetSize(38, 20)
+    row.warn:SetSize(34, 20)
     row.warn:SetPoint("LEFT", COL_WARN, 0)
     row.warn:SetAutoFocus(false)
     row.warn:SetNumeric(true)
@@ -261,6 +261,7 @@ local function CreateRow(index)
         else
             cfg.warn = nil
         end
+        row.warnOK:Hide()
         UpdateWarnBox(self, row.entry, cfg)
         self:ClearFocus()
         ns.RefreshTracker()
@@ -268,6 +269,24 @@ local function CreateRow(index)
     row.warn:SetScript("OnEnterPressed", commitWarn)
     row.warn:SetScript("OnEditFocusLost", commitWarn)
     row.warn:SetScript("OnEditFocusGained", function(self) self:SetTextColor(1, 1, 1) end)
+    -- "is my number saved?" (2026-08-19): an OK button appears next to the
+    -- box only while the typed text differs from the stored value; it goes
+    -- away on commit (Enter, the button, or the box losing focus)
+    row.warn:SetScript("OnTextChanged", function(self, userInput)
+        if not userInput or not row.entry then return end
+        local cfg = ns.GetEntryConfig(row.entry.key)
+        local shown = cfg.warn or ns.WarnThreshold(row.entry, cfg)
+        local dirty = tonumber(self:GetText()) ~= shown
+        row.warnOK:SetShown(dirty)
+        if dirty then self:SetTextColor(1, 0.82, 0) end -- yellow = unsaved
+    end)
+    row.warnOK = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.warnOK:SetSize(26, 20)
+    row.warnOK:SetPoint("LEFT", row.warn, "RIGHT", 2, 0)
+    row.warnOK:SetText(L["OK"])
+    row.warnOK:SetScript("OnClick", function() commitWarn(row.warn) end)
+    row.warnOK:Hide()
+    AddTip(row.warnOK, L["OK"], L["Save the typed warn time (Enter or clicking elsewhere saves it too)."])
     AddTip(row.warn, L["Warn at (seconds)"],
         L["Remaining time at which the countdown icon appears. Grey = automatic default from the buff's duration; type a number to override, 0 = no countdown (remind only once the buff is gone), clear to reset."])
 
@@ -502,6 +521,7 @@ local function FillRow(row, entry, isForeign)
     row.bounce:SetText(BOUNCE_LABEL[NormalizeBounce(cfg.bounce)])
     row.combat:SetText(CombatButtonText(cfg.combat, cfg.where))
     UpdateWarnBox(row.warn, entry, cfg)
+    if row.warnOK then row.warnOK:Hide() end -- recycled row: nothing pending
     -- toggles without a duration can never "expire" - grey the field out
     local hasDur = (ns.ClassDB().durCache[entry.key] or entry.dur) > 0
     row.warn:SetEnabled(hasDur)

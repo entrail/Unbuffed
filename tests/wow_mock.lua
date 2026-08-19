@@ -55,6 +55,7 @@ end
 function frameMethods.GetAttribute(self, k) return self.__attr[k] end
 function frameMethods.Show(self) assertUnprotected(self, "Show"); self.__shown = true end
 function frameMethods.Hide(self) assertUnprotected(self, "Hide"); self.__shown = false end
+function frameMethods.SetShown(self, shown) if shown then self:Show() else self:Hide() end end
 function frameMethods.IsShown(self) return self.__shown end
 -- enough geometry for the secure click targets to place themselves over an
 -- icon (they refuse to arm a slot with no on-screen rect)

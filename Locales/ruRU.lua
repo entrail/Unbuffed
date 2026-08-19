@@ -78,6 +78,8 @@ L["track all"] = "все сразу"
 L["Track this buff"] = "Следить за этим эффектом"
 L["Warn at (s)"] = "Порог (с)"
 L["Warn at (seconds)"] = "Порог предупреждения (секунды)"
+L["OK"] = "ОК"
+L["Save the typed warn time (Enter or clicking elsewhere saves it too)."] = "Сохранить введенный порог (Enter или щелчок в другом месте тоже сохраняют)."
 L["Watch on party members"] = "Следить у участников группы"
 L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near, group bars: the member; your own buffs on yourself always count)."] = "Когда: всегда, только в бою или только вне боя. Где: везде, только в подземельях или в открытом мире лишь в пределах досягаемости (для входящих эффектов рядом должен быть тот, кто их накладывает, для панелей группы — сам участник; ваши собственные эффекты на себе учитываются всегда)."
 
