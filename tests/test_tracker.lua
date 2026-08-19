@@ -103,6 +103,18 @@ test("per-buff warn override wins over the default", function()
     assertEqual(#vis, 0, "250 s > default 30 s for a 10 min buff")
 end)
 
+test("warn = 0 means missing-only: no countdown, icon only once the buff is gone", function()
+    local b = druidBoot()
+    track(b, 467, { warn = 0 })
+    assertEqual(b.ns.WarnThreshold(b.ns.entryByKey[467], b.ns.GetEntryConfig(467)), 0,
+        "explicit 0 is honoured, not replaced by the default")
+    b.m.state.buffs = { { name = "Thorns", duration = 600, expirationTime = b.m.state.now + 2 } }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "2 s left, still quiet")
+    b.m.state.buffs = {}
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(vis[1] and vis[1].state, "missing", "gone -> missing icon")
+end)
+
 test("combat filter gates visibility", function()
     local b = druidBoot()
     track(b, 1126, { combat = "combat" })

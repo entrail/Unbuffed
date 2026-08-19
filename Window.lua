@@ -110,7 +110,7 @@ local function DurationHint(entry)
 end
 
 local function UpdateWarnBox(box, entry, cfg)
-    if cfg.warn and cfg.warn > 0 then
+    if cfg.warn then -- includes an explicit 0 (missing-only)
         box:SetText(tostring(cfg.warn))
         box:SetTextColor(1, 1, 1)
     else
@@ -254,8 +254,9 @@ local function CreateRow(index)
     local function commitWarn(self)
         local cfg = ns.GetEntryConfig(row.entry.key)
         local n = tonumber(self:GetText())
-        -- empty/0/unchanged-default -> back to the automatic default
-        if n and n > 0 and n ~= ns.DefaultWarn(ns.ClassDB().durCache[row.entry.key] or row.entry.dur) then
+        -- empty or the unchanged default -> back to the automatic default;
+        -- 0 is a real choice: no countdown, remind only once the buff is gone
+        if n and n ~= ns.DefaultWarn(ns.ClassDB().durCache[row.entry.key] or row.entry.dur) then
             cfg.warn = n
         else
             cfg.warn = nil
@@ -268,7 +269,7 @@ local function CreateRow(index)
     row.warn:SetScript("OnEditFocusLost", commitWarn)
     row.warn:SetScript("OnEditFocusGained", function(self) self:SetTextColor(1, 1, 1) end)
     AddTip(row.warn, L["Warn at (seconds)"],
-        L["Remaining time at which the countdown icon appears. Grey = automatic default from the buff's duration; type a number to override, clear to reset."])
+        L["Remaining time at which the countdown icon appears. Grey = automatic default from the buff's duration; type a number to override, 0 = no countdown (remind only once the buff is gone), clear to reset."])
 
     row:EnableMouse(true)
     row:SetScript("OnEnter", function(self)

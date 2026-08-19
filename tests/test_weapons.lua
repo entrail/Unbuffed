@@ -246,3 +246,14 @@ test("shaman: expiring state survives glitchy GetWeaponEnchantInfo readings", fu
     w.mh = { remainingMs = 299000 }
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "recast while held -> quiet")
 end)
+
+test("shaman: warn = 0 on an imbue -> missing-only, no countdown", function()
+    local b = shamanBoot()
+    b.ns.ResetWeaponHold()
+    b.ns.GetEntryConfig("mh:8017").warn = 0
+    b.m.state.weaponEnchants.mh = { remainingMs = 1500 }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "1.5 s left, still quiet")
+    b.m.state.weaponEnchants.mh = nil
+    local vis = b.ns.ComputeVisible(b.m.state.now)
+    assertEqual(vis[1] and vis[1].state, "missing", "gone -> missing icon")
+end)

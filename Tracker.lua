@@ -52,7 +52,9 @@ end
 
 -- effective warn threshold in seconds (0 = expiry warning disabled)
 function ns.WarnThreshold(entry, cfg)
-    if cfg.warn and cfg.warn > 0 then return cfg.warn end
+    -- explicit 0 = "no countdown, only tell me once it is gone" (2026-08-19);
+    -- nil = automatic default from the duration
+    if cfg.warn then return cfg.warn end
     local dur = ns.ClassDB().durCache[entry.key] or entry.dur
     return ns.DefaultWarn(dur)
 end
