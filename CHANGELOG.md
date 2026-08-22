@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.5.0 (2026-08-22)
+
+- New: weapon temp enchants are now tracked. Shamans get reminded of their
+  weapon imbues (Rockbiter, Flametongue, Frostbrand, Windfury) and rogues
+  of their poisons — per equipped weapon, so dual-wielders see main-hand
+  and off-hand separately, and nothing shows for a shield or held frill.
+  Like the mage armors, each weapon is an either-or choice in the settings:
+  any enchant on the weapon satisfies the reminder, and the one you tick is
+  what the icon shows and what a click applies. Clicking a poison uses the
+  best rank in your bags; imbues are cast like any other buff.
+- New: priest racial buffs — Fear Ward (Dwarf), Touch of Weakness (Undead)
+  and Shadowguard (Troll). Group reminders know which race provides them,
+  so you'll only be told to ask for Fear Ward if a Dwarf priest of the
+  right level is actually in your group.
+- New: setting "Warn at" to 0 is now a real choice meaning "no countdown —
+  only remind me once the buff is gone". Leaving the box empty keeps the
+  automatic default, as before.
+- Fixed: an expiring weapon enchant's reminder could briefly vanish and
+  reappear (the game occasionally reports a bad remaining time); the
+  countdown now rides through those readings.
+- Config window: typing in a Warn-at box now shows a small OK button until
+  the value is saved, so it's clear when the change has taken effect.
+
 ## v1.4.0 (2026-08-16)
 
 - Russian (ruRU) is now supported: the reminder tooltips, the right-click
