@@ -22,6 +22,7 @@ L["Unbuffed - drag to move"] = "Unbuffed — перетащите, чтобы п
 L["Click: cast it on %s"] = "Щелчок: наложить на %s"
 L["Click: cast it on %s (out of combat)"] = "Щелчок: наложить на %s (вне боя)"
 L["Member %d"] = "Участник %d"
+L["Party member %d"] = "Участник группы %d"
 
 -- Options window: the buff list - columns, sections and their tooltips
 L["* Talent-granted: a member of this class may not have skilled it."] = "* Дается талантом: игрок этого класса может его не изучить."
@@ -114,10 +115,27 @@ L["Unlock"] = "Открепить"
 L["Unlock (drag)"] = "Открепить (перетащить)"
 L["Up"] = "Вверх"
 
+-- Options window: settings profiles (account-wide vs per character)
+L["Settings profile:"] = "Профиль настроек:"
+L["This character only"] = "Только этот персонаж"
+L["Character-specific settings"] = "Отдельные настройки персонажа"
+L["Off: this character uses the account-wide settings shared by all your characters (the default). On: it keeps its own separate copy, starting from the settings active right now. Turning it off keeps the copy for later."] = "Выкл.: этот персонаж использует общие настройки, единые для всех ваших персонажей (по умолчанию). Вкл.: у него будет собственная отдельная копия, начиная с настроек, действующих сейчас. При выключении копия сохраняется на будущее."
+L["Copy from..."] = "Копировать из..."
+L["Copy settings from"] = "Копировать настройки из"
+L["Replace this character's settings with a copy of another character's (or of the account-wide ones). Only available while 'This character only' is on."] = "Заменяет настройки этого персонажа копией настроек другого персонажа (или общих настроек). Доступно, только пока включен режим «Только этот персонаж»."
+L["Overwrite this character's Unbuffed settings with a copy of: %s?"] = "Заменить настройки Unbuffed этого персонажа копией: %s?"
+L["Account-wide settings"] = "Общие настройки учетной записи"
+
 -- Options window: combat permissions and the rebuff request
 L["a provider who has not buffed you yet"] = "тот, кто еще не наложил на вас эффект"
 L["Allow in combat:"] = "Разрешить в бою:"
-L["Ask message:"] = "Текст просьбы:"
+L["Ask messages:"] = "Тексты просьб:"
+L["Missing:"] = "Нет эффекта:"
+L["Expiring:"] = "Истекает:"
+L["The first message asks for a buff that is already gone, the second warns about one that is still up but about to run out."] = "Первое сообщение просит эффект, которого уже нет; второе предупреждает о том, который еще действует, но вот-вот закончится."
+L["time left on the clicked buff"] = "оставшееся время эффекта, по которому вы щелкнули"
+L["%dm"] = "%d мин"
+L["%ds"] = "%d с"
 L["Buffing"] = "Наложение"
 L["Buffing in combat"] = "Наложение эффектов в бою"
 L["Default"] = "Сброс"

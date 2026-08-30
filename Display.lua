@@ -148,10 +148,14 @@ local function HandleIconClick(slot, button)
         if e.key == slot.entryKey then entry = e break end
     end
     if not entry then return end
-    -- one ask covers EVERYTHING this class owes me right now
-    local names = ns.CollectMissingForProvider(entry.provider)
+    -- one ask covers everything this class owes me IN THE SAME STATE: a
+    -- missing click asks for the gone ones, an expiring click warns about
+    -- the ones still ticking down ({time} = the clicked icon's countdown)
+    local state = slot.buffState == "expiring" and "expiring" or "missing"
+    local names = ns.CollectMissingForProvider(entry.provider, nil, state)
     if #names == 0 then names = { slot.buffName } end
-    SendChatMessage(ns.BuildAskMessage(entry, table.concat(names, ", ")), "PARTY")
+    SendChatMessage(ns.BuildAskMessage(entry, table.concat(names, ", "),
+        state, slot.remaining), "PARTY")
 end
 
 -- OnUpdate-driven bounce: |sin| gives the classic ball-bounce arc and,
@@ -673,6 +677,8 @@ function ns.UpdateDisplay(visible)
             slot.foreign = v.foreign or nil
             slot.weapon = v.entry.weapon or nil -- US-54: weapon-slot entry
             slot.buffName = GetSpellInfo(slot.spellID) or v.entry.primaryName
+            slot.buffState = v.state       -- the ask message tells missing
+            slot.remaining = v.remaining   -- and still-up-but-expiring apart
             slot.art.tex:SetTexture(v.icon or v.entry.icon)
             slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(10, c.size * 0.4), "OUTLINE")
             local b = math.max(10, math.floor(c.size * 0.38))

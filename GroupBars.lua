@@ -362,6 +362,12 @@ local function CreateBar(i)
     overlay:Hide()
     bar.overlay = overlay
 
+    -- preview name tag: four identical icon rows are indistinguishable
+    -- without it (user request 2026-08-28); shown for dummy members only
+    bar.title = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    bar.title:SetText(format(L["Party member %d"], i))
+    bar.title:Hide()
+
     bar:Hide() -- shown by UpdateGroupBars once the member has something to show
     bars[i] = bar
     ApplyBarPosition(i)
@@ -398,6 +404,24 @@ local function PositionBarIcon(bar, slot, index, size)
         slot:SetPoint("BOTTOM", bar, "BOTTOM", 0, off)
     else
         slot:SetPoint("TOP", bar, "TOP", 0, -off)
+    end
+end
+
+-- park the preview tag clear of the icons: past the bounce arc above the
+-- row for horizontal growth; for UP the icons grow away from the bar's
+-- bottom edge, so the tag goes underneath instead
+local function PositionBarTitle(bar, size)
+    local grow = ns.db.container.grow
+    local lift = size * ns.BOUNCE_FACTOR + 3
+    bar.title:ClearAllPoints()
+    if grow == "LEFT" then
+        bar.title:SetPoint("BOTTOMRIGHT", bar, "TOPRIGHT", 0, lift)
+    elseif grow == "UP" then
+        bar.title:SetPoint("TOP", bar, "BOTTOM", 0, -3)
+    elseif grow == "DOWN" then
+        bar.title:SetPoint("BOTTOM", bar, "TOP", 0, lift)
+    else -- RIGHT
+        bar.title:SetPoint("BOTTOMLEFT", bar, "TOPLEFT", 0, lift)
     end
 end
 
@@ -539,6 +563,12 @@ function ns.UpdateGroupBars(members)
                     bar.overlay:Show()
                 else
                     bar.overlay:Hide()
+                end
+                if data.dummy then
+                    PositionBarTitle(bar, size)
+                    bar.title:Show()
+                else
+                    bar.title:Hide()
                 end
                 bar:Show()
             else

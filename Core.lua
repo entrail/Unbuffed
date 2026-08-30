@@ -8,8 +8,11 @@ ns.L = setmetatable({}, { __index = function(_, key) return key end })
 
 -- party-chat request sent when clicking an incoming-buff icon (US-23);
 -- tags: {buff}/{spell} = buff name, {player} = a provider who has not
--- buffed me yet, {class} = provider class name
+-- buffed me yet, {class} = provider class name, {time} = time left
 ns.DEFAULT_ASK = "Missing buff: {buff} - {player} rebuff me please?"
+-- the softer variant sent while the clicked buff is STILL UP but about to
+-- run out - claiming "missing" there was plain wrong (feedback 2026-08-28)
+ns.DEFAULT_ASK_EXPIRING = "{buff} runs out in {time} - {player} rebuff me please?"
 
 -- default offset of the attached container from PlayerFrame's TOPLEFT
 -- (tuned in-game 2026-07-23; re-ticking Attach resets to it)
@@ -17,6 +20,7 @@ ns.ATTACH_DEFAULT_X, ns.ATTACH_DEFAULT_Y = 92, -22
 
 local defaults = {
     askMessage = ns.DEFAULT_ASK,
+    askMessageExpiring = ns.DEFAULT_ASK_EXPIRING,
     -- US-57: what the bars may do WHILE FIGHTING. Both default ON - topping
     -- yourself up mid-pull is half the point of a clickable bar - and exist
     -- for people who would rather not risk a misclick while tanking.
@@ -60,6 +64,78 @@ local function CopyDefaults(src, dst)
             dst[k] = v
         end
     end
+end
+
+local function DeepCopy(src)
+    local dst = {}
+    for k, v in pairs(src) do
+        dst[k] = type(v) == "table" and DeepCopy(v) or v
+    end
+    return dst
+end
+
+------------------------------------------------------------------------
+-- profiles: ONE account-wide config by default (chars should match), a
+-- character can opt into its own copy instead.
+--   UnbuffedDB = { profileVersion, global = <profile>,
+--                  chars = { ["Name - Realm"] = { enabled, profile } } }
+-- ns.db always points at the ACTIVE profile; nothing else changes - every
+-- module keeps reading ns.db.* live, so switching is just repointing it.
+------------------------------------------------------------------------
+
+function ns.CharProfileActive()
+    local c = UnbuffedDB and UnbuffedDB.chars and UnbuffedDB.chars[ns.charKey]
+    return (c and c.enabled and c.profile) and true or false
+end
+
+-- re-render everything that was built from the old ns.db
+function ns.ProfileChanged()
+    if ns.ApplyContainerSettings then ns.ApplyContainerSettings() end
+    if ns.ApplyGroupBarPositions then ns.ApplyGroupBarPositions() end
+    if ns.RefreshTracker then ns.RefreshTracker() end
+    if ns.RefreshWindowIfShown then ns.RefreshWindowIfShown() end
+end
+
+function ns.SetCharProfile(enabled)
+    local c = UnbuffedDB.chars[ns.charKey]
+    if enabled then
+        if not c then c = {}; UnbuffedDB.chars[ns.charKey] = c end
+        -- first enable seeds from what is active RIGHT NOW, so flipping
+        -- the switch changes nothing visibly until the copies diverge
+        if not c.profile then c.profile = DeepCopy(ns.db) end
+        c.enabled = true
+        ns.db = c.profile
+    else
+        if c then c.enabled = false end -- profile kept for re-enabling
+        ns.db = UnbuffedDB.global
+    end
+    ns.ProfileChanged()
+end
+
+-- sorted "Name - Realm" keys holding a saved char profile, the current
+-- character excluded (copying onto itself would be a no-op)
+function ns.CharProfileList()
+    local list = {}
+    for key, c in pairs(UnbuffedDB.chars) do
+        if c.profile and key ~= ns.charKey then list[#list + 1] = key end
+    end
+    table.sort(list)
+    return list
+end
+
+-- overwrite the ACTIVE char profile with a copy of another character's
+-- (sourceKey) or of the account-wide config (sourceKey = nil)
+function ns.CopyProfileFrom(sourceKey)
+    local c = UnbuffedDB.chars[ns.charKey]
+    if not (c and c.enabled) then return end
+    local src = sourceKey
+        and (UnbuffedDB.chars[sourceKey] and UnbuffedDB.chars[sourceKey].profile)
+        or (not sourceKey) and UnbuffedDB.global
+    if not src then return end
+    c.profile = DeepCopy(src)
+    CopyDefaults(defaults, c.profile)
+    ns.db = c.profile
+    ns.ProfileChanged()
 end
 
 -- Module hooks:
@@ -116,33 +192,54 @@ frame:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
         self:UnregisterEvent("ADDON_LOADED")
         UnbuffedDB = UnbuffedDB or {}
-        CopyDefaults(defaults, UnbuffedDB)
-        -- default ask message changed 2026-07-23; upgrade untouched copies
-        if UnbuffedDB.askMessage == "Missing buff: {buff} - can someone rebuff me please?" then
-            UnbuffedDB.askMessage = ns.DEFAULT_ASK
+        if not UnbuffedDB.profileVersion then
+            -- pre-profile saves ARE the account-wide profile: every legacy
+            -- top-level key moves down into .global unchanged
+            local global = {}
+            for k, v in pairs(UnbuffedDB) do global[k] = v end
+            UnbuffedDB = { profileVersion = 1, global = global, chars = {} }
         end
-        -- one-time: cfg.track default flipped to ON ("no setup needed",
-        -- 2026-07-23); clear the auto-written false values (mutex buffs
-        -- stay opt-in via ns.IsTracked)
-        if not UnbuffedDB.trackDefaultMigrated then
-            UnbuffedDB.trackDefaultMigrated = true
-            for _, classDB in pairs(UnbuffedDB.classes or {}) do
-                for _, cfg in pairs(classDB.buffs or {}) do
-                    if cfg.track == false then cfg.track = nil end
+        UnbuffedDB.chars = UnbuffedDB.chars or {}
+
+        local function MigrateProfile(p)
+            CopyDefaults(defaults, p)
+            -- default ask message changed 2026-07-23; upgrade untouched copies
+            if p.askMessage == "Missing buff: {buff} - can someone rebuff me please?" then
+                p.askMessage = ns.DEFAULT_ASK
+            end
+            -- one-time: cfg.track default flipped to ON ("no setup needed",
+            -- 2026-07-23); clear the auto-written false values (mutex buffs
+            -- stay opt-in via ns.IsTracked)
+            if not p.trackDefaultMigrated then
+                p.trackDefaultMigrated = true
+                for _, classDB in pairs(p.classes or {}) do
+                    for _, cfg in pairs(classDB.buffs or {}) do
+                        if cfg.track == false then cfg.track = nil end
+                    end
+                end
+            end
+            -- one-time: cfg.group default flipped to ON (nil = on); clear the
+            -- auto-written false values from the feature's first hours
+            if not p.groupDefaultMigrated then
+                p.groupDefaultMigrated = true
+                for _, classDB in pairs(p.classes or {}) do
+                    for _, cfg in pairs(classDB.buffs or {}) do
+                        if cfg.group == false then cfg.group = nil end
+                    end
                 end
             end
         end
-        -- one-time: cfg.group default flipped to ON (nil = on); clear the
-        -- auto-written false values from the feature's first hours
-        if not UnbuffedDB.groupDefaultMigrated then
-            UnbuffedDB.groupDefaultMigrated = true
-            for _, classDB in pairs(UnbuffedDB.classes or {}) do
-                for _, cfg in pairs(classDB.buffs or {}) do
-                    if cfg.group == false then cfg.group = nil end
-                end
-            end
+        MigrateProfile(UnbuffedDB.global)
+        for _, c in pairs(UnbuffedDB.chars) do
+            if c.profile then MigrateProfile(c.profile) end
         end
-        ns.db = UnbuffedDB
+
+        -- name + realm are reliable at our own ADDON_LOADED (AceDB relies
+        -- on the same); the guards cover headless boots only
+        ns.charKey = (UnitName and UnitName("player") or "?") .. " - "
+            .. (GetRealmName and GetRealmName() or "")
+        local own = UnbuffedDB.chars[ns.charKey]
+        ns.db = (own and own.enabled and own.profile) or UnbuffedDB.global
         for _, fn in ipairs(initCallbacks) do ns.Safecall(fn) end
     elseif event == "PLAYER_LOGIN" then
         ns.playerClass = select(2, UnitClass("player")) -- locale-independent token

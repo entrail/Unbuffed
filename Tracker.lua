@@ -615,23 +615,51 @@ function ns.ResolveAskUnit(entry)
 end
 
 -- all currently-shown incoming buffs of one provider class, in display
--- order - so ONE click can ask for everything that class owes you
-function ns.CollectMissingForProvider(provider, now)
+-- order - so ONE click can ask for everything that class owes you. The
+-- optional state filter keeps a bundle honest: an expiring click must not
+-- claim buffs "missing" that are merely running out, and vice versa.
+function ns.CollectMissingForProvider(provider, now, state)
     local names = {}
     for _, v in ipairs(ns.ComputeVisible(now or GetTime())) do
-        if v.foreign and v.entry.provider == provider then
+        if v.foreign and v.entry.provider == provider
+            and (not state or v.state == state) then
             names[#names + 1] = GetSpellInfo(v.spellID) or v.entry.primaryName
         end
     end
     return names
 end
 
-function ns.BuildAskMessage(entry, buffName)
-    local template = ns.db and ns.db.askMessage
-    if not template or template == "" then template = ns.DEFAULT_ASK end
+-- chat-friendly time for the {time} tag ("2m 30s"); units go through L so
+-- locales can rename them
+local function AskTime(sec)
+    sec = math.max(0, math.floor((sec or 0) + 0.5))
+    local m, s = math.floor(sec / 60), sec % 60
+    if m > 0 and s > 0 then
+        return string.format(ns.L["%dm"], m) .. " " .. string.format(ns.L["%ds"], s)
+    elseif m > 0 then
+        return string.format(ns.L["%dm"], m)
+    end
+    return string.format(ns.L["%ds"], s)
+end
+
+-- state "expiring" picks the still-up template; remaining (seconds, from
+-- the clicked icon) feeds {time}. Both nil = the classic missing message.
+function ns.BuildAskMessage(entry, buffName, state, remaining)
+    local expiring = state == "expiring"
+    local template = ns.db and (expiring and ns.db.askMessageExpiring or ns.db.askMessage)
+    if not template or template == "" then
+        template = expiring and ns.DEFAULT_ASK_EXPIRING or ns.DEFAULT_ASK
+    end
     local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
         or entry.provider or ""
     local msg = template:gsub("{buff}", buffName):gsub("{spell}", buffName):gsub("{class}", cname)
+    if msg:find("{time}", 1, true) then
+        if expiring and remaining then
+            msg = msg:gsub("{time}", AskTime(remaining))
+        else -- tag in a template with no countdown to report: drop it
+            msg = msg:gsub("%s*{time}", ""):gsub("^%s+", "")
+        end
+    end
     if msg:find("{player}", 1, true) then
         local unit = ns.ResolveAskUnit(entry)
         local pname = unit and UnitName(unit) or cname
@@ -923,7 +951,14 @@ function ns.ComputeGroupVisible(now)
     end
     for i = 1, 4 do
         local unit = "party" .. i
-        if UnitExists(unit) and UnitIsConnected(unit) and not UnitIsDeadOrGhost(unit) then
+        -- UnitIsVisible: aura data only exists for members within visual
+        -- range (~100 yd, same map). Beyond it UnitBuff returns NOTHING,
+        -- which rendered a fully buffed member as missing-everything -
+        -- the open-world default hides that behind the 40 yd range gate,
+        -- but INSTANCES skip that gate by design (live fort report
+        -- 2026-08-28). No data -> no bar, like offline/dead members.
+        if UnitExists(unit) and UnitIsConnected(unit) and not UnitIsDeadOrGhost(unit)
+            and (not UnitIsVisible or UnitIsVisible(unit)) then
             local auras = ns.ScanUnitAuras(unit, now)
             local _, mClass = UnitClass(unit)
             local list = {}

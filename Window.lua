@@ -756,7 +756,7 @@ end
 
 local function BuildWindow()
     window = CreateFrame("Frame", "UnbuffedFrame", UIParent, "BasicFrameTemplateWithInset")
-    window:SetSize(625, 686)
+    window:SetSize(625, 738)
     window:SetPoint("CENTER")
     window:SetMovable(true)
     window:EnableMouse(true)
@@ -767,13 +767,86 @@ local function BuildWindow()
     window:SetToplevel(true)
     tinsert(UISpecialFrames, "UnbuffedFrame") -- close with Esc
 
+    local SyncControls -- defined at the bottom, used by the profile row
+
     local title = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     title:SetPoint("TOP", 0, -5)
     title:SetText("Unbuffed")
 
+    -- profile row: which config everything below edits - the account-wide
+    -- one (default: alts should match) or this character's own copy
+    local profLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    profLabel:SetPoint("TOPLEFT", 14, -36)
+    profLabel:SetText(L["Settings profile:"])
+
+    local profChar = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
+    profChar:SetSize(24, 24)
+    profChar:SetPoint("LEFT", profLabel, "RIGHT", 10, 0)
+    profChar:SetScript("OnClick", function(self)
+        ns.SetCharProfile(self:GetChecked() and true or false)
+        SyncControls()
+    end)
+    local profCharLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    profCharLabel:SetPoint("LEFT", profChar, "RIGHT", 2, 0)
+    profCharLabel:SetText(L["This character only"])
+    window.profChar = profChar
+    AddTip(profChar, L["Character-specific settings"],
+        L["Off: this character uses the account-wide settings shared by all your characters (the default). On: it keeps its own separate copy, starting from the settings active right now. Turning it off keeps the copy for later."])
+
+    local copyBtn = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
+    copyBtn:SetSize(110, 20)
+    copyBtn:SetPoint("LEFT", profCharLabel, "RIGHT", 16, 0)
+    copyBtn:SetText(L["Copy from..."])
+    copyBtn:SetScript("OnClick", function(self) window.ShowCopyProfileMenu(self) end)
+    window.copyBtn = copyBtn
+    AddTip(copyBtn, L["Copy settings from"],
+        L["Replace this character's settings with a copy of another character's (or of the account-wide ones). Only available while 'This character only' is on."])
+
+    StaticPopupDialogs["UNBUFFED_COPY_PROFILE"] = {
+        text = L["Overwrite this character's Unbuffed settings with a copy of: %s?"],
+        button1 = YES or "Yes",
+        button2 = NO or "No",
+        OnAccept = function(_, data)
+            ns.CopyProfileFrom(data and data.key)
+            SyncControls()
+        end,
+        timeout = 0, whileDead = true, hideOnEscape = true,
+        preferredIndex = 3, -- avoid taint from occupying the first slots
+    }
+
+    local copyMenu
+    function window.ShowCopyProfileMenu(anchor)
+        copyMenu = copyMenu or CreateFrame("Frame", "UnbuffedCopyMenu", UIParent, "UIDropDownMenuTemplate")
+        UIDropDownMenu_Initialize(copyMenu, function()
+            local info = UIDropDownMenu_CreateInfo()
+            info.isTitle = true
+            info.notCheckable = true
+            info.text = L["Copy settings from"]
+            UIDropDownMenu_AddButton(info)
+            local function addSource(text, key)
+                info = UIDropDownMenu_CreateInfo()
+                info.notCheckable = true
+                info.text = text
+                info.func = function()
+                    StaticPopup_Show("UNBUFFED_COPY_PROFILE", text, nil, { key = key })
+                end
+                UIDropDownMenu_AddButton(info)
+            end
+            addSource(L["Account-wide settings"], nil)
+            for _, key in ipairs(ns.CharProfileList()) do addSource(key, key) end
+        end, "MENU")
+        ToggleDropDownMenu(1, nil, copyMenu, anchor, 0, 0)
+    end
+
+    local sepProf = window:CreateTexture(nil, "ARTWORK")
+    sepProf:SetPoint("TOPLEFT", 12, -56)
+    sepProf:SetPoint("TOPRIGHT", -12, -56)
+    sepProf:SetHeight(1)
+    sepProf:SetColorTexture(1, 1, 1, 0.18)
+
     -- container settings ------------------------------------------------
     local growLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    growLabel:SetPoint("TOPLEFT", 14, -36)
+    growLabel:SetPoint("TOPLEFT", 14, -62)
     growLabel:SetText(L["Grow:"])
 
     local drop = CreateFrame("Frame", "UnbuffedGrowDrop", window, "UIDropDownMenuTemplate")
@@ -839,15 +912,15 @@ local function BuildWindow()
     sepGrow:SetColorTexture(1, 1, 1, 0.18)
 
     local sepPos = window:CreateTexture(nil, "ARTWORK")
-    sepPos:SetPoint("TOPLEFT", 12, -56)
-    sepPos:SetPoint("TOPRIGHT", -12, -56)
+    sepPos:SetPoint("TOPLEFT", 12, -82)
+    sepPos:SetPoint("TOPRIGHT", -12, -82)
     sepPos:SetHeight(1)
     sepPos:SetColorTexture(1, 1, 1, 0.18)
 
     -- positioning block: shared Unlock in the headline row, then per bar
     -- set a subheadline row followed by its checkbox row (raid later)
     local posLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    posLabel:SetPoint("TOPLEFT", 14, -66)
+    posLabel:SetPoint("TOPLEFT", 14, -92)
     posLabel:SetText(L["Positioning:"])
 
     local unlock = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
@@ -864,12 +937,12 @@ local function BuildWindow()
 
     -- "Player bar:" control group (own + incoming buffs container)
     local pbLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    pbLabel:SetPoint("TOPLEFT", 30, -88)
+    pbLabel:SetPoint("TOPLEFT", 30, -114)
     pbLabel:SetText(L["Player bar:"])
 
     local preview = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     preview:SetSize(24, 24)
-    preview:SetPoint("TOPLEFT", 34, -100)
+    preview:SetPoint("TOPLEFT", 34, -126)
     preview:SetScript("OnClick", function(self)
         ns.testMode = self:GetChecked() and true or false
         ns.RefreshTracker()
@@ -883,7 +956,7 @@ local function BuildWindow()
     -- US-34 slice: anchor the icon container above the player frame
     local attach = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     attach:SetSize(24, 24)
-    attach:SetPoint("TOPLEFT", 190, -100)
+    attach:SetPoint("TOPLEFT", 190, -126)
     attach:SetScript("OnClick", function(self)
         if self:GetChecked() then
             -- (re)ticking starts from the default relation to the frame;
@@ -909,12 +982,12 @@ local function BuildWindow()
     -- "Party bars:" control group (US-40), same order as the player bar:
     -- Preview, Attach, then the party-only extras
     local gbLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    gbLabel:SetPoint("TOPLEFT", 30, -128)
+    gbLabel:SetPoint("TOPLEFT", 30, -154)
     gbLabel:SetText(L["Party bars:"])
 
     local gbPreview = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     gbPreview:SetSize(24, 24)
-    gbPreview:SetPoint("TOPLEFT", 34, -140)
+    gbPreview:SetPoint("TOPLEFT", 34, -166)
     gbPreview:SetScript("OnClick", function(self)
         ns.testModeGroup = self:GetChecked() and true or false
         ns.RefreshTracker()
@@ -927,7 +1000,7 @@ local function BuildWindow()
 
     local gbAttach = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
     gbAttach:SetSize(24, 24)
-    gbAttach:SetPoint("TOPLEFT", 190, -140)
+    gbAttach:SetPoint("TOPLEFT", 190, -166)
     gbAttach:SetScript("OnClick", function(self)
         local g = ns.db.groupBars
         if self:GetChecked() then
@@ -981,13 +1054,13 @@ local function BuildWindow()
     -- clickable bar - and here for people who would rather not risk a
     -- misclick while tanking.
     local sepClick = window:CreateTexture(nil, "ARTWORK")
-    sepClick:SetPoint("TOPLEFT", 12, -158)
-    sepClick:SetPoint("TOPRIGHT", -12, -158)
+    sepClick:SetPoint("TOPLEFT", 12, -184)
+    sepClick:SetPoint("TOPRIGHT", -12, -184)
     sepClick:SetHeight(1)
     sepClick:SetColorTexture(1, 1, 1, 0.18)
 
     local clickLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    clickLabel:SetPoint("TOPLEFT", 14, -168)
+    clickLabel:SetPoint("TOPLEFT", 14, -194)
     clickLabel:SetText(L["Allow in combat:"])
 
     local ccCast = CreateFrame("CheckButton", nil, window, "UICheckButtonTemplate")
@@ -1015,64 +1088,83 @@ local function BuildWindow()
     window.ccDismiss = ccDismiss
     AddTip(ccDismiss, L["Dismissing in combat"], L["Let the right-click dismiss menu open on incoming-buff icons while you are in combat. Asking for a rebuff in party chat is never blocked."])
 
-    -- rebuff request template (US-23), framed by separators ---------------
+    -- rebuff request templates (US-23), framed by separators: one for a
+    -- buff already gone, one for a buff still up but running out - the
+    -- old single message called an expiring buff "missing", which was
+    -- plain wrong (feedback 2026-08-28)
     local sepTop = window:CreateTexture(nil, "ARTWORK")
-    sepTop:SetPoint("TOPLEFT", 12, -194)
-    sepTop:SetPoint("TOPRIGHT", -12, -194)
+    sepTop:SetPoint("TOPLEFT", 12, -220)
+    sepTop:SetPoint("TOPRIGHT", -12, -220)
     sepTop:SetHeight(1)
     sepTop:SetColorTexture(1, 1, 1, 0.18)
 
     local askLabel = window:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    askLabel:SetPoint("TOPLEFT", 14, -202)
-    askLabel:SetText(L["Ask message:"])
+    askLabel:SetPoint("TOPLEFT", 14, -228)
+    askLabel:SetText(L["Ask messages:"])
 
-    local askBox = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
-    askBox:SetHeight(20)
-    askBox:SetPoint("TOPLEFT", 18, -224)
-    askBox:SetPoint("TOPRIGHT", -14, -224)
-    askBox:SetAutoFocus(false)
-    askBox:SetMaxLetters(200)
-
-    local sepBottom = window:CreateTexture(nil, "ARTWORK")
-    sepBottom:SetPoint("TOPLEFT", 12, -250)
-    sepBottom:SetPoint("TOPRIGHT", -12, -250)
-    sepBottom:SetHeight(1)
-    sepBottom:SetColorTexture(1, 1, 1, 0.18)
-    local function commitAsk()
-        local text = (askBox:GetText() or ""):match("^%s*(.-)%s*$")
-        if text == "" then text = ns.DEFAULT_ASK end
-        ns.db.askMessage = text
-        askBox:SetText(text)
-        askBox:ClearFocus()
-    end
-    askBox:SetScript("OnEnterPressed", commitAsk)
-    askBox:SetScript("OnEditFocusLost", commitAsk)
     local function askTip(self)
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
         GameTooltip:SetText(L["Rebuff request"])
         GameTooltip:AddLine(L["Sent to party chat when you click an incoming-buff icon."], 1, 1, 1, true)
+        GameTooltip:AddLine(L["The first message asks for a buff that is already gone, the second warns about one that is still up but about to run out."], 1, 1, 1, true)
         GameTooltip:AddLine("{buff} - " .. L["the missing buff's name"], 0.8, 0.8, 0.8)
         GameTooltip:AddLine("{player} - " .. L["a provider who has not buffed you yet"], 0.8, 0.8, 0.8)
         GameTooltip:AddLine("{class} - " .. L["the providing class"], 0.8, 0.8, 0.8)
+        GameTooltip:AddLine("{time} - " .. L["time left on the clicked buff"], 0.8, 0.8, 0.8)
         GameTooltip:Show()
     end
-    askBox:SetScript("OnEnter", askTip)
-    askBox:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    window.askBox = askBox
+
+    -- a labeled template box; commit on Enter/focus-loss, empty = default
+    local function AskBox(y, labelText, field, default)
+        local lbl = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+        lbl:SetPoint("TOPLEFT", 18, y - 5)
+        lbl:SetText(labelText)
+        local box = CreateFrame("EditBox", nil, window, "InputBoxTemplate")
+        box:SetHeight(20)
+        box:SetPoint("TOPLEFT", 96, y)
+        box:SetPoint("TOPRIGHT", -14, y)
+        box:SetAutoFocus(false)
+        box:SetMaxLetters(200)
+        box.field, box.default = field, default
+        local function commit()
+            local text = (box:GetText() or ""):match("^%s*(.-)%s*$")
+            if text == "" then text = default end
+            ns.db[field] = text
+            box:SetText(text)
+            box:ClearFocus()
+        end
+        box:SetScript("OnEnterPressed", commit)
+        box:SetScript("OnEditFocusLost", commit)
+        -- tag buttons insert into whichever box was edited last
+        box:SetScript("OnEditFocusGained", function() window.lastAskBox = box end)
+        box:SetScript("OnEnter", askTip)
+        box:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        return box
+    end
+    local askBox = AskBox(-250, L["Missing:"], "askMessage", ns.DEFAULT_ASK)
+    local askBox2 = AskBox(-276, L["Expiring:"], "askMessageExpiring", ns.DEFAULT_ASK_EXPIRING)
+    window.askBox, window.askBox2 = askBox, askBox2
+
+    local sepBottom = window:CreateTexture(nil, "ARTWORK")
+    sepBottom:SetPoint("TOPLEFT", 12, -302)
+    sepBottom:SetPoint("TOPRIGHT", -12, -302)
+    sepBottom:SetHeight(1)
+    sepBottom:SetColorTexture(1, 1, 1, 0.18)
 
     -- one insert-button per tag, in the label row: inserts at the cursor,
     -- auto-prepending a space unless the char before the cursor is one
     local function InsertTag(tag)
-        local pos = askBox:GetCursorPosition() or 0
-        local text = askBox:GetText() or ""
+        local box = window.lastAskBox or askBox
+        local pos = box:GetCursorPosition() or 0
+        local text = box:GetText() or ""
         local prev = pos > 0 and text:sub(pos, pos) or ""
         if prev ~= "" and prev ~= " " then tag = " " .. tag end
-        askBox:Insert(tag)
-        ns.db.askMessage = askBox:GetText()
-        askBox:SetFocus()
+        box:Insert(tag)
+        ns.db[box.field] = box:GetText()
+        box:SetFocus()
     end
     local anchor = askLabel
-    for _, tag in ipairs({ "{buff}", "{player}", "{class}" }) do
+    for _, tag in ipairs({ "{buff}", "{player}", "{class}", "{time}" }) do
         local btn = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
         btn:SetSize(tag == "{player}" and 62 or 54, 20)
         btn:SetPoint("LEFT", anchor, "RIGHT", tag == "{buff}" and 12 or 4, 0)
@@ -1081,47 +1173,50 @@ local function BuildWindow()
         anchor = btn
     end
 
-    -- restore the stock message after accidental edits
+    -- restore the stock messages after accidental edits
     local resetAsk = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
     resetAsk:SetSize(64, 20)
     resetAsk:SetPoint("LEFT", anchor, "RIGHT", 10, 0)
     resetAsk:SetText(L["Default"])
     resetAsk:SetScript("OnClick", function()
         ns.db.askMessage = ns.DEFAULT_ASK
+        ns.db.askMessageExpiring = ns.DEFAULT_ASK_EXPIRING
         askBox:SetText(ns.DEFAULT_ASK)
         askBox:ClearFocus()
+        askBox2:SetText(ns.DEFAULT_ASK_EXPIRING)
+        askBox2:ClearFocus()
     end)
 
     -- column headers: PURE labels - the track/bounce masters live on the
     -- section headers instead (a global master floating between sections
     -- read as ambiguous, and its checkbox misaligned with the column)
     local hdrTrack = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrTrack:SetPoint("TOPLEFT", 16, -262)
+    hdrTrack:SetPoint("TOPLEFT", 16, -314)
     hdrTrack:SetText(L["Track"])
 
     local hdrBuff = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrBuff:SetPoint("TOPLEFT", 66, -262)
+    hdrBuff:SetPoint("TOPLEFT", 66, -314)
     hdrBuff:SetText(L["Buff"])
 
     local hdrBounce = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrBounce:SetPoint("TOPLEFT", COL_BOUNCE + 8, -262)
+    hdrBounce:SetPoint("TOPLEFT", COL_BOUNCE + 8, -314)
     hdrBounce:SetText(L["Bounce"])
 
     local hdrGroup = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrGroup:SetPoint("TOPLEFT", COL_GROUP + 12, -262)
+    hdrGroup:SetPoint("TOPLEFT", COL_GROUP + 12, -314)
     hdrGroup:SetText(L["Grp"])
 
     local hdrCombat = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -262)
+    hdrCombat:SetPoint("TOPLEFT", COL_COMBAT + 12, -314)
     hdrCombat:SetText(L["Check when & where"])
 
     local hdrWarn = window:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
-    hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -262)
+    hdrWarn:SetPoint("TOPLEFT", COL_WARN + 8, -314)
     hdrWarn:SetText(L["Warn at (s)"])
 
     -- list ----------------------------------------------------------------
     local scroll = CreateFrame("ScrollFrame", "UnbuffedScroll", window, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 10, -278)
+    scroll:SetPoint("TOPLEFT", 10, -330)
     scroll:SetPoint("BOTTOMRIGHT", -30, 12)
 
     content = CreateFrame("Frame", nil, scroll)
@@ -1129,26 +1224,33 @@ local function BuildWindow()
     scroll:SetScrollChild(content)
 
     window.empty = window:CreateFontString(nil, "ARTWORK", "GameFontDisable")
-    window.empty:SetPoint("TOP", 0, -300)
+    window.empty:SetPoint("TOP", 0, -352)
     window.empty:SetText(L["No trackable buffs for your class."])
     window.empty:Hide()
+
+    -- everything reflecting ns.db, re-read on show AND after a profile
+    -- switch/copy repoints ns.db under the open window
+    SyncControls = function()
+        sizeBox:SetText(tostring(ns.db.container.size))
+        spaceBox:SetText(tostring(ns.db.container.spacing))
+        askBox:SetText(ns.db.askMessage or ns.DEFAULT_ASK)
+        askBox2:SetText(ns.db.askMessageExpiring or ns.DEFAULT_ASK_EXPIRING)
+        attach:SetChecked(ns.db.container.attach == "player")
+        gbAttach:SetChecked(ns.db.groupBars.attach and true or false)
+        gbLinked:SetChecked(ns.db.groupBars.linked and true or false)
+        gbDummy:SetChecked(ns.dummyParty and true or false)
+        gbPreview:SetChecked(ns.testModeGroup and true or false)
+        ccCast:SetChecked(ns.CombatCastAllowed())
+        ccDismiss:SetChecked(ns.CombatDismissAllowed())
+        profChar:SetChecked(ns.CharProfileActive())
+        copyBtn:SetEnabled(ns.CharProfileActive())
+        RefreshWindow()
+    end
 
     window:SetScript("OnShow", function()
         -- Safecall: OnShow errors don't propagate to the caller, they just
         -- silently abort - surface them in chat instead
-        ns.Safecall(function()
-            sizeBox:SetText(tostring(ns.db.container.size))
-            spaceBox:SetText(tostring(ns.db.container.spacing))
-            askBox:SetText(ns.db.askMessage or ns.DEFAULT_ASK)
-            attach:SetChecked(ns.db.container.attach == "player")
-            gbAttach:SetChecked(ns.db.groupBars.attach and true or false)
-            gbLinked:SetChecked(ns.db.groupBars.linked and true or false)
-            gbDummy:SetChecked(ns.dummyParty and true or false)
-            gbPreview:SetChecked(ns.testModeGroup and true or false)
-            ccCast:SetChecked(ns.CombatCastAllowed())
-            ccDismiss:SetChecked(ns.CombatDismissAllowed())
-            RefreshWindow()
-        end)
+        ns.Safecall(SyncControls)
     end)
     window:SetScript("OnHide", function()
         -- leaving config mode always re-locks and ends previews + dummies

@@ -527,6 +527,81 @@ test("target classes: data defaults filter members, overrides win", function()
     assertEqual(#members[2].list, 0, "override excludes priest")
 end)
 
+test("group preview: four dummy members render bars + name tags", function()
+    local b = druidBoot()
+    track(b, 1126)
+    b.ns.testModeGroup = true
+    local members = b.ns.ComputeGroupVisible(b.m.state.now)
+    for i = 1, 4 do
+        assertTrue(members[i].dummy, "dummy member " .. i)
+        assertEqual(members[i].name, "Member " .. i)
+        assertEqual(#members[i].list, 1, "tracked group buff previewed")
+    end
+    -- full render path (bar + the "Party member N" tag) in every grow mode
+    for _, grow in ipairs({ "RIGHT", "LEFT", "UP", "DOWN" }) do
+        b.ns.db.container.grow = grow
+        b.ns.UpdateGroupBars(members)
+    end
+    b.ns.testModeGroup = false
+end)
+
+test("group bars: an out-of-visibility member shows NO bar (not 'unbuffed')", function()
+    -- live fort report 2026-08-28: beyond ~100 yd UnitBuff returns nothing,
+    -- so a fully buffed member across the dungeon rendered as missing
+    -- everything (instances skip the 40 yd range gate by design)
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR" }
+        m.state.inInstance = true
+    end)
+    track(b, 1126, { where = "range" })
+    local members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#members[1].list, 1, "visible unbuffed member -> missing shown")
+
+    b.m.state.unitFar.party1 = true -- walked out of visual range
+    members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertTrue(members[1] == nil, "no aura data -> no bar, like offline/dead")
+end)
+
+test("ask message: expiring uses its own template with {time}", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.spellNames[604] = "Dampen Magic"
+        m.state.party = { "MAGE" }
+    end)
+    track(b, 1459)
+    track(b, 604)
+    -- int still up but expiring, dampen fully missing
+    b.m.state.buffs = { { name = "Arcane Intellect", duration = 1800, expirationTime = b.m.state.now + 150 } }
+
+    local names = b.ns.CollectMissingForProvider("MAGE", b.m.state.now, "missing")
+    assertEqual(#names, 1, "state filter: only the gone one")
+    assertEqual(names[1], "Dampen Magic")
+    names = b.ns.CollectMissingForProvider("MAGE", b.m.state.now, "expiring")
+    assertEqual(#names, 1, "state filter: only the running-out one")
+    assertEqual(names[1], "Arcane Intellect")
+
+    local intEntry
+    for _, e in ipairs(b.ns.foreignEntries) do
+        if e.key == 1459 then intEntry = e end
+    end
+    local msg = b.ns.BuildAskMessage(intEntry, "Arcane Intellect", "expiring", 150)
+    assertEqual(msg, "Arcane Intellect runs out in 2m 30s - Party1 rebuff me please?",
+        "expiring default template, {time} filled")
+    msg = b.ns.BuildAskMessage(intEntry, "Arcane Intellect", "expiring", 45)
+    assertTrue(msg:find("runs out in 45s", 1, true) ~= nil, "seconds only")
+    msg = b.ns.BuildAskMessage(intEntry, "Arcane Intellect", "expiring", 120)
+    assertTrue(msg:find("runs out in 2m ", 1, true) ~= nil, "whole minutes")
+
+    -- missing state keeps the classic message untouched
+    msg = b.ns.BuildAskMessage(intEntry, "Dampen Magic", "missing")
+    assertEqual(msg, "Missing buff: Dampen Magic - Party1 rebuff me please?")
+
+    -- a {time} tag in a template with no countdown is dropped cleanly
+    b.ns.db.askMessage = "Need {buff} {time} please"
+    msg = b.ns.BuildAskMessage(intEntry, "Dampen Magic", "missing")
+    assertEqual(msg, "Need Dampen Magic please", "tag dropped, no double space")
+end)
+
 test("group bars: member auras do not pollute own caches", function()
     local b = druidBoot(function(m)
         m.state.party = { "WARRIOR" }

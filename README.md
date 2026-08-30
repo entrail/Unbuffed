@@ -57,6 +57,11 @@ player frame and party frames** so they follow your layout automatically.
 Preview modes and **dummy party frames** let you position everything
 perfectly while solo.
 
+Settings are **account-wide by default** — every character shares one
+setup. Any character can switch to **its own separate settings** with one
+checkbox, and **copy an existing setup** from the account or from any
+other character to start from.
+
 ## Data & compatibility
 
 - Runs on **Classic Era 1.15** (including Hardcore and Anniversary
@@ -77,8 +82,8 @@ perfectly while solo.
 ## Limitations & Roadmap
 
 - Party support today; **raid support is planned**.
-- Consumable buffs (Well Fed, flasks) and weapon imbues
-  (shaman/rogue/stones) are on the list.
+- Consumable buffs (Well Fed, flasks) are on the list; shaman imbues and
+  rogue poisons are tracked since v1.5.0 (sharpening/weight stones later).
 - Whether another player *actually* learned a talent buff is not
   detectable — the orange * marking and the level gate are the honest
   best the Classic client allows.

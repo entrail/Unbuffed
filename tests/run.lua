@@ -53,6 +53,7 @@ local SUITE_FILES = {
     "test_tracker.lua",
     "test_weapons.lua",
     "test_click.lua",
+    "test_profiles.lua",
     "test_locales.lua",
 }
 for _, s in ipairs(SUITE_FILES) do

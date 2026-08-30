@@ -106,6 +106,7 @@ return function()
         unitBuffs = {},   -- ["party1"] = { {name,duration,expirationTime,source} }
         unitDead = {},    -- ["party1"] = true
         unitOffline = {}, -- ["party1"] = true
+        unitFar = {},     -- ["party1"] = true: beyond aura visibility range
         faction = "Alliance",
         now = 1000,
         combat = false,
@@ -153,6 +154,17 @@ return function()
         end,
         After = function(_, fn) table.insert(M.__tickers, fn) end,
     }
+
+    -- enough of the UIDropDownMenu API for BuildWindow to construct; menus
+    -- stay closed in tests, so the init callbacks never need to run
+    M.UIDropDownMenu_CreateInfo = function() return {} end
+    M.UIDropDownMenu_Initialize = function(frame, fn) frame.__init = fn end
+    M.UIDropDownMenu_AddButton = function() end
+    M.UIDropDownMenu_SetWidth = function() end
+    M.UIDropDownMenu_SetSelectedValue = function() end
+    M.UIDropDownMenu_SetText = function() end
+    M.ToggleDropDownMenu = function() end
+    M.StaticPopup_Show = function() end
 
     -- locale guard at the top of every Locales/*.lua; tests override this
     -- in setup() (which runs BEFORE the files load) to boot a locale
@@ -246,6 +258,13 @@ return function()
         return 0
     end
     M.UnitIsDeadOrGhost = function(unit) return M.state.unitDead[unit] or false end
+    -- aura data exists only for VISIBLE units (~100 yd, same map); beyond
+    -- that UnitBuff is empty, which the tracker must not read as "unbuffed"
+    M.UnitIsVisible = function(unit)
+        if unit == "player" then return true end
+        return not M.state.unitFar[unit]
+    end
+    M.GetRealmName = function() return "Realm" end
     M.UnitName = function(unit)
         if unit == "player" then return "Me" end
         local i = tostring(unit):match("^party(%d)$")

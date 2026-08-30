@@ -7,9 +7,9 @@ local test, assertEqual, assertTrue = T.test, T.assertEqual, T.assertTrue
 
 local LOCALES = { "ruRU" }
 
--- the file has 114 entries; keep a margin so adding a string without
+-- the file has 130 entries; keep a margin so adding a string without
 -- translating it is caught by the per-entry checks rather than this floor
-local MIN_ENTRIES = 105
+local MIN_ENTRIES = 120
 
 local function bootLocale(locale)
     -- setup() runs before the files are loaded, so the locale guard at the

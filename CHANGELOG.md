@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.6.0 (2026-08-30)
+
+- New: settings profiles. All characters share one account-wide setup by
+  default; ticking "This character only" at the top of `/unbuffed` gives
+  the current character its own separate copy (seeded from the settings
+  active at that moment), and "Copy from…" replaces it with a copy of
+  another character's setup — or of the account-wide one. Unticking
+  returns to the shared setup and keeps the character's copy for later.
+  Existing settings carry over unchanged as the account-wide setup.
+- New: the party-bar preview now labels each bar "Party member 1…4", so
+  it's clear which bar belongs to which future group slot while
+  positioning.
+- New: clicking an incoming-buff icon that is still ticking down no
+  longer claims the buff is missing — a second, separate chat message is
+  sent instead ("{buff} runs out in {time} - {player} rebuff me
+  please?"), with the remaining time filled in. Both messages are
+  editable in the settings; the new {time} tag carries the countdown.
+- Fixed: a party member beyond visual range (~100 yards, typically deep
+  in a dungeon where the addon deliberately doesn't apply the 40-yard
+  gate) could show as missing every buff — the game simply returns no
+  aura data at that distance. No data now means no bar, the same as for
+  offline or dead members.
+
 ## v1.5.0 (2026-08-22)
 
 - New: weapon temp enchants are now tracked. Shamans get reminded of their
