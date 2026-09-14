@@ -705,6 +705,9 @@ end
 --              relevant unit is within ~40 yd - the member unit for group
 --              bars, any capable provider member for incoming buffs. Own
 --              self-buffs have no range concept and always pass.
+--              Inside an instance distance is ignored, but an incoming buff
+--              still needs a provider who has actually zoned in: a member
+--              still outside is in a different phase and cannot buff me.
 local function InInstance()
     if not IsInInstance then return false end
     return IsInInstance() and true or false
@@ -718,13 +721,31 @@ local function UnitNearby(unit)
     return inRange and true or false
 end
 
-local function ProviderInRange(entry)
+-- A grouped member in a different phase is one who is not in my instance
+-- (still outside, or in another one) - Blizzard's party frame draws its
+-- swirl icon from this same API. Phase state arrives at any distance,
+-- unlike aura data or UnitInRange, so it holds across a whole dungeon.
+-- Fail open when the client lacks the API.
+local function UnitSamePhase(unit)
+    if not UnitPhaseReason then return true end
+    return UnitPhaseReason(unit) == nil
+end
+
+-- can this member buff me right now? inside an instance only the phase
+-- matters (distance is irrelevant there by design), outside it is the
+-- 40 yd range on top
+local function UnitReachable(unit)
+    if not UnitSamePhase(unit) then return false end
+    return InInstance() or UnitNearby(unit)
+end
+
+local function ProviderReachable(entry)
     for i = 1, 4 do
         local u = "party" .. i
         if UnitExists(u) then
             local _, token = UnitClass(u)
-            -- racial line: only the right-race member's range counts
-            if token == entry.provider and UnitNearby(u)
+            -- racial line: only the right-race member counts
+            if token == entry.provider and UnitReachable(u)
                 and (not entry.race or UnitRaceToken(u) == entry.race) then
                 return true
             end
@@ -737,10 +758,10 @@ local function WhereAllows(cfg, entry, unit)
     local mode = cfg.where or "range"
     if mode == "any" then return true end
     if mode == "instance" then return InInstance() end
-    -- "range"
-    if InInstance() then return true end
-    if unit then return UnitNearby(unit) end
-    if entry.foreign then return ProviderInRange(entry) end
+    -- "range"; group-bar members outside my instance never reach this
+    -- (no aura data -> no bar), so only the 40 yd gate applies to them
+    if unit then return InInstance() or UnitNearby(unit) end
+    if entry.foreign then return ProviderReachable(entry) end
     return true
 end
 
@@ -1065,6 +1086,12 @@ ns.OnLogin(function()
         elseif event == "GROUP_ROSTER_UPDATE" then
             ns.UpdatePartyClasses()
             ns.RefreshTracker()
+        elseif event == "UNIT_PHASE" then
+            -- a member zoned into (or out of) my instance: incoming buffs
+            -- from them become askable or stop being so (WhereAllows)
+            if type(unit) == "string" and unit:find("^party%d") then
+                ns.RefreshTracker()
+            end
         elseif event == "UNIT_INVENTORY_CHANGED" then
             -- fires for bags too; only the player's equipment matters here
             if unit == "player" then
@@ -1099,4 +1126,7 @@ ns.OnLogin(function()
     -- the rest: RegisterEvent THROWS on events this client has removed.
     tryRegister("PLAYER_EQUIPMENT_CHANGED")
     tryRegister("UNIT_INVENTORY_CHANGED")
+    -- a party member entering/leaving my instance (phase change) flips the
+    -- incoming-buff gate; the heartbeat would catch it within a second anyway
+    tryRegister("UNIT_PHASE")
 end)

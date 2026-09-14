@@ -243,7 +243,7 @@ local function CreateRow(index)
             function(v) ns.GetEntryConfig(row.entry.key).where = v end)
     end)
     AddTip(row.combat, L["Check when & where"],
-        L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near, group bars: the member; your own buffs on yourself always count)."])
+        L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near - or, inside an instance, at least in it with you; group bars: the member; your own buffs on yourself always count)."])
 
     row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
     row.warn:SetSize(34, 20)

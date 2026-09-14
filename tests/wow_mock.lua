@@ -112,6 +112,7 @@ return function()
         combat = false,
         inInstance = false,
         unitRange = {},   -- ["party1"] = false: member out of range (default in)
+        unitPhased = {},  -- ["party1"] = true: different phase (not in my instance)
         -- US-54 weapon temp enchants
         inventory = {},      -- [16]/[17] = equipped item id
         items = {},          -- [itemID] = { name=, equipLoc=, ... }
@@ -207,6 +208,12 @@ return function()
         local r = M.state.unitRange
         if r and r[unit] ~= nil then return r[unit] and true or false, true end
         return true, true
+    end
+    -- Enum.PhaseReason.Phasing (0) for a member in another phase/instance,
+    -- nil when in the same one - like the client (party frame swirl icon)
+    M.UnitPhaseReason = function(unit)
+        if M.state.unitPhased[unit] then return 0 end
+        return nil
     end
 
     M.GetNumSpellTabs = function() return 1 end

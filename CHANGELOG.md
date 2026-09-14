@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.6.1 (2026-09-14)
+
+- Changed: inside an instance, an incoming buff (one another class casts
+  on you) is only reported missing once a party member who can cast it
+  has actually zoned in. Members still outside are in a different phase
+  (the swirl icon on their party frame) and can't buff you yet, so the
+  reminder waits for them instead of nagging while the group is still
+  gathering. Applies to the default "in range" rule, which otherwise
+  ignores distance inside instances; "everywhere" and "in instances
+  only" behave as before.
+
 ## v1.6.0 (2026-08-30)
 
 - New: settings profiles. All characters share one account-wide setup by

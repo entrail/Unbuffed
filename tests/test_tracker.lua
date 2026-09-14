@@ -154,6 +154,38 @@ test("where=range gates incoming buffs by provider range", function()
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "instance -> range ignored")
 end)
 
+test("where=range: inside an instance the provider must have zoned in", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.party = { "MAGE", "MAGE" }
+        m.state.inInstance = true
+    end)
+    track(b, 1459, { where = "range" })
+    -- both mages still outside = different phase -> nothing to ask for yet
+    b.m.state.unitPhased.party1 = true
+    b.m.state.unitPhased.party2 = true
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "no mage in my instance -> quiet")
+    -- one zones in: distance stays irrelevant inside, the phase is what counts
+    b.m.state.unitPhased.party2 = nil
+    b.m.state.unitRange.party2 = false
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "mage inside but far -> nag")
+    -- the other where rules never look at phase
+    b.m.state.unitPhased.party2 = true
+    track(b, 1459, { where = "any" })
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "where=any ignores phase")
+    track(b, 1459, { where = "instance" })
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "where=instance ignores phase")
+    -- open world: a phased provider is unreachable even when "in range"
+    track(b, 1459, { where = "range" })
+    b.m.state.inInstance = false
+    b.m.state.unitRange.party2 = true
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "phased provider outside -> quiet")
+    -- client without the API -> fail open, exactly like the range check
+    b.m.state.inInstance = true
+    b.m.UnitPhaseReason = nil
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "no UnitPhaseReason -> shown")
+end)
+
 test("where=range gates group bars by member range", function()
     local b = druidBoot(function(m)
         m.state.party = { "WARRIOR" }
