@@ -1,9 +1,10 @@
 local _, ns = ...
 
--- Trackable class buffs, curated for Classic Era (Vanilla) + TBC Anniversary.
+-- Trackable class buffs, curated for Classic Era (Vanilla), TBC Anniversary
+-- and WoW Forever (which keeps the Vanilla rank-1 spell ids).
 --
 -- Identity is the line's RANK-1 SPELL ID; at runtime the localized name is
--- resolved via GetSpellInfo(id) and matched against spellbook + aura names
+-- resolved via ns.api.GetSpellName(id) and matched against spellbook + aura names
 -- (locale-safe: both sides come from the same client, nothing hardcoded).
 -- Trainer-taught IDs verified against RankTips/vendor/WhatsTraining data
 -- (2026-07-23); talent-granted IDs (marked "talent") curated by hand.
@@ -44,16 +45,30 @@ local _, ns = ...
 --          provider. The own side needs nothing extra - the spellbook
 --          scan already excludes racials the character cannot know.
 
+--   defaultCombat  the "check when" rule a FRESH config starts with ("combat" /
+--          "nocombat"; default "always"). Seals only matter while fighting.
+--   defaultWarn  automatic warn threshold in seconds, instead of the tier
+--          derived from the duration (a 30 s seal would warn at 10 s -
+--          a third of its life)
+--   forever  WoW Forever overrides, merged over the line by ns.ResolveLine:
+--          a table replaces single fields there (`false` clears one, e.g.
+--          race = false lifts a race lock), `forever = false` drops the
+--          whole line on Forever. Values verified against the Forever
+--          client DB (tools/ForeverSpellData, build 1.60.1.69913).
+--   foreverOnly true = the line exists on Forever only
+--   optIn  true = never tracked by default, like a non-default mutex member
+--          (Forever's 3 min Fear Ward: a utility cast, not a maintenance buff)
+
 -- stable iteration order for cross-class features (US-41)
 ns.CLASS_ORDER = { "DRUID", "HUNTER", "MAGE", "PALADIN", "PRIEST", "ROGUE", "SHAMAN", "WARLOCK", "WARRIOR" }
 
 ns.BUFF_LINES = {
     DRUID = {
-        { id = 1126,  lvl = 1,   dur = 1800, others = true, group = "motw" },  -- Mark of the Wild
+        { id = 1126,  lvl = 1,   dur = 1800, others = true, group = "motw", forever = { dur = 3600 } },  -- Mark of the Wild
         { id = 21849, lvl = 50, dur = 3600, others = true, group = "motw" },  -- Gift of the Wild
         { id = 467,   lvl = 6,  dur = 600,  others = true },                  -- Thorns
-        { id = 16864, lvl = 20, dur = 600, talent = true },                                  -- Omen of Clarity (talent)
-        { id = 16689, lvl = 10, dur = 45, talent = true },                                   -- Nature's Grasp (talent)
+        { id = 16864, lvl = 20, dur = 600, talent = true, forever = false },                                  -- Omen of Clarity (talent)
+        { id = 16689, lvl = 10, dur = 45, talent = true, forever = { talent = false } },                                   -- Nature's Grasp (talent)
     },
     HUNTER = {
         { id = 13165, lvl = 10, dur = 0, group = "aspect" },                  -- Aspect of the Hawk
@@ -63,12 +78,12 @@ ns.BUFF_LINES = {
         { id = 13159, lvl = 40, dur = 0, group = "aspect" },                  -- Aspect of the Pack
         { id = 20043, lvl = 46, dur = 0, group = "aspect" },                  -- Aspect of the Wild
         { id = 34074, lvl = 64, dur = 0, group = "aspect", tbc = true },      -- Aspect of the Viper
-        { id = 19506, lvl = 30, dur = 0, talent = true },                                    -- Trueshot Aura (talent)
+        { id = 19506, lvl = 30, dur = 1800, talent = true },                                    -- Trueshot Aura (talent)
     },
     MAGE = {
         -- noTargets: classes NOT buffed by default (per-buff right-click
         -- menu can override); mana-less classes gain nothing from int
-        { id = 1459,  lvl = 1,  dur = 1800, others = true, group = "int", noTargets = { WARRIOR = true, ROGUE = true } }, -- Arcane Intellect
+        { id = 1459,  lvl = 1,  dur = 1800, others = true, group = "int", noTargets = { WARRIOR = true, ROGUE = true }, forever = { dur = 3600 } }, -- Arcane Intellect
         { id = 23028, lvl = 56, dur = 3600, others = true, group = "int", noTargets = { WARRIOR = true, ROGUE = true } }, -- Arcane Brilliance
         -- armors are an either/or choice; Frost -> Ice is the same line
         -- renamed at 30, so those two stay ONE entry that upgrades
@@ -85,35 +100,53 @@ ns.BUFF_LINES = {
         -- pool "blessing": ONE blessing per paladin on a target; only as
         -- many "missing" icons show as there are (unconsumed) paladins,
         -- picked by the user's priority order (window rank tag)
-        { id = 19740, lvl = 4, dur = 300, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true } },  -- Blessing of Might
-        { id = 25782, lvl = 52, dur = 900, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true } },  -- Greater Blessing of Might
-        { id = 19742, lvl = 14, dur = 300, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true } }, -- Blessing of Wisdom
-        { id = 25894, lvl = 54, dur = 900, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true } }, -- Greater Blessing of Wisdom
-        { id = 20217, lvl = 14, dur = 300, others = true, group = "kings", pool = "blessing", talent = true },  -- Blessing of Kings (talent)
-        { id = 25898, lvl = 60, dur = 900, others = true, group = "kings", pool = "blessing", talent = true },  -- Greater Blessing of Kings
-        { id = 1038,  lvl = 26, dur = 300, others = true, group = "salv", pool = "blessing" },   -- Blessing of Salvation
-        { id = 25895, lvl = 60, dur = 900, others = true, group = "salv", pool = "blessing" },   -- Greater Blessing of Salvation
-        { id = 19977, lvl = 40, dur = 300, others = true, group = "light", pool = "blessing" },  -- Blessing of Light
-        { id = 25890, lvl = 60, dur = 900, others = true, group = "light", pool = "blessing" },  -- Greater Blessing of Light
-        { id = 20911, lvl = 30, dur = 300, others = true, group = "sanc", pool = "blessing", talent = true },   -- Blessing of Sanctuary (talent)
-        { id = 25899, lvl = 60, dur = 900, others = true, group = "sanc", pool = "blessing", talent = true },   -- Greater Blessing of Sanctuary
+        { id = 19740, lvl = 4, dur = 300, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, forever = { dur = 3600 } },  -- Blessing of Might
+        { id = 25782, lvl = 52, dur = 900, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, forever = { dur = 3600 } },  -- Greater Blessing of Might
+        { id = 19742, lvl = 14, dur = 300, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true }, forever = { dur = 3600 } }, -- Blessing of Wisdom
+        { id = 25894, lvl = 54, dur = 900, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true }, forever = { dur = 3600 } }, -- Greater Blessing of Wisdom
+        { id = 20217, lvl = 20, dur = 300, others = true, group = "kings", pool = "blessing", talent = true, forever = { dur = 3600, talent = false } },  -- Blessing of Kings (talent)
+        { id = 25898, lvl = 60, dur = 900, others = true, group = "kings", pool = "blessing", talent = true, forever = { dur = 3600, talent = false } },  -- Greater Blessing of Kings
+        { id = 1038,  lvl = 26, dur = 300, others = true, group = "salv", pool = "blessing", forever = { dur = 3600 } },   -- Blessing of Salvation
+        { id = 25895, lvl = 60, dur = 900, others = true, group = "salv", pool = "blessing", forever = { dur = 3600 } },   -- Greater Blessing of Salvation
+        { id = 19977, lvl = 40, dur = 300, others = true, group = "light", pool = "blessing", forever = { dur = 3600 } },  -- Blessing of Light
+        { id = 25890, lvl = 60, dur = 900, others = true, group = "light", pool = "blessing", forever = { dur = 3600 } },  -- Greater Blessing of Light
+        { id = 20911, lvl = 30, dur = 300, others = true, group = "sanc", pool = "blessing", talent = true, forever = false },   -- Blessing of Sanctuary (talent)
+        { id = 25899, lvl = 60, dur = 900, others = true, group = "sanc", pool = "blessing", talent = true, forever = false },   -- Greater Blessing of Sanctuary
         { id = 465,   lvl = 1,  dur = 0, group = "aura" },                    -- Devotion Aura
         { id = 7294,  lvl = 16, dur = 0, group = "aura" },                    -- Retribution Aura
         { id = 19746, lvl = 22, dur = 0, group = "aura" },                    -- Concentration Aura
         { id = 19876, lvl = 28, dur = 0, group = "aura" },                    -- Shadow Resistance Aura
         { id = 19888, lvl = 32, dur = 0, group = "aura" },                    -- Frost Resistance Aura
         { id = 19891, lvl = 36, dur = 0, group = "aura" },                    -- Fire Resistance Aura
-        { id = 20218, lvl = 30, dur = 0, group = "aura", talent = true },                    -- Sanctity Aura (talent)
+        { id = 20218, lvl = 30, dur = 0, group = "aura", talent = true, forever = false },                    -- Sanctity Aura (talent)
         { id = 32223, lvl = 62, dur = 0, group = "aura", tbc = true },        -- Crusader Aura
-        { id = 25780, lvl = 16, dur = 0 },                                    -- Righteous Fury
+        { id = 25780, lvl = 16, dur = 1800 },                                    -- Righteous Fury
+        -- Seals: ONE entry, any active seal satisfies it; the icon suggests the
+        -- seal last used (like aspects and auras). 30 s combat buffs, so a fresh
+        -- config only checks them IN COMBAT and warns 5 s before the end.
+        -- Era / TBC: Judgement consumes the seal, the aura scan simply sees it
+        -- go. Forever: Judgement does NOT consume it (client tooltip + in-game
+        -- 2026-09-19), and with auras secret mid-fight the 30 s are timed from
+        -- my own cast (ns.NoteOwnCast) - verified readable in combat there.
+        { id = 20154, lvl = 1,  dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5 }, -- Seal of Righteousness
+        { id = 21082, lvl = 6,  dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5 }, -- Seal of the Crusader
+        { id = 1311649, lvl = 10, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, foreverOnly = true }, -- Seal of Fury (new on Forever)
+        { id = 20375, lvl = 20, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, talent = true }, -- Seal of Command (talent)
+        { id = 20164, lvl = 22, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5 }, -- Seal of Justice
+        { id = 20165, lvl = 30, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5 }, -- Seal of Light
+        { id = 20166, lvl = 38, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5 }, -- Seal of Wisdom
+        { id = 31892, lvl = 64, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, tbc = true }, -- Seal of Blood (Horde)
+        { id = 31801, lvl = 64, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, tbc = true }, -- Seal of Vengeance (Alliance)
+        { id = 348700, lvl = 70, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, tbc = true }, -- Seal of the Martyr (Alliance)
+        { id = 348704, lvl = 70, dur = 30, group = "seal", defaultCombat = "combat", defaultWarn = 5, tbc = true }, -- Seal of Corruption (Horde)
     },
     PRIEST = {
-        { id = 1243,  lvl = 1,  dur = 1800, others = true, group = "fort" },  -- Power Word: Fortitude
+        { id = 1243,  lvl = 1,  dur = 1800, others = true, group = "fort", forever = { dur = 3600 } },  -- Power Word: Fortitude
         { id = 21562, lvl = 48, dur = 3600, others = true, group = "fort" },  -- Prayer of Fortitude
-        { id = 14752, lvl = 40, dur = 1800, others = true, group = "spirit", noTargets = { WARRIOR = true, ROGUE = true }, talent = true }, -- Divine Spirit (talent)
-        { id = 27681, lvl = 60, dur = 3600, others = true, group = "spirit", noTargets = { WARRIOR = true, ROGUE = true }, talent = true }, -- Prayer of Spirit
+        { id = 14752, lvl = 30, dur = 1800, others = true, group = "spirit", noTargets = { WARRIOR = true, ROGUE = true }, talent = true, forever = { dur = 3600, talent = false } }, -- Divine Spirit (talent)
+        { id = 27681, lvl = 60, dur = 3600, others = true, group = "spirit", noTargets = { WARRIOR = true, ROGUE = true }, talent = true, forever = { talent = false } }, -- Prayer of Spirit
         { id = 976,   lvl = 30, dur = 600,  others = true, group = "shadowprot" }, -- Shadow Protection
-        { id = 27683, lvl = 56, dur = 1200, others = true, group = "shadowprot", tbc = true }, -- Prayer of Shadow Protection
+        { id = 27683, lvl = 56, dur = 1200, others = true, group = "shadowprot" }, -- Prayer of Shadow Protection
         { id = 588,   lvl = 12, dur = 600 },                                  -- Inner Fire
         -- racial lines (trainer-taught, race-locked; IDs + levels verified
         -- against RankTips TrainData & vendored WhatsTraining, 2026-08-18).
@@ -121,7 +154,7 @@ ns.BUFF_LINES = {
         -- (the race gate is skipped on the TBC client, see Tracker.lua).
         -- Feedback (Human) and Elune's Grace (Night Elf) are 15 s combat
         -- cooldowns, not maintenance buffs -> deliberately not listed.
-        { id = 6346,  lvl = 20, dur = 600, others = true, race = "Dwarf" },   -- Fear Ward
+        { id = 6346,  lvl = 20, dur = 600, others = true, race = "Dwarf", forever = { dur = 180, race = false, others = false, optIn = true } },   -- Fear Ward
         { id = 2652,  lvl = 10, dur = 600, race = "Scourge" },                -- Touch of Weakness (Undead)
         { id = 18137, lvl = 20, dur = 600, race = "Troll" },                  -- Shadowguard
     },
@@ -147,16 +180,17 @@ ns.BUFF_LINES = {
     SHAMAN = {
         { id = 324,   lvl = 8,  dur = 600, group = "shield" },                -- Lightning Shield
         { id = 24398, lvl = 62, dur = 600, group = "shield", tbc = true },    -- Water Shield
+        { id = 408510, lvl = 20, dur = 600, group = "shield", talent = true, foreverOnly = true }, -- Water Shield (Forever talent)
         { id = 974,   lvl = 50, dur = 600, others = true, tbc = true, talent = true }, -- Earth Shield (41-pt resto talent)
         -- US-54 weapon imbues: cast onto the weapon, tracked per equipped
         -- slot via GetWeaponEnchantInfo (see the ROGUE poisons above);
         -- mutex-style pick of the preferred imbue per slot, Rockbiter
         -- (the level-1 imbue) stays the default. Ids/levels verified
         -- against WhatsTraining (2026-08-18).
-        { id = 8017, lvl = 1,  dur = 300, weapon = true, mutex = "imbue", mutexDefault = true }, -- Rockbiter Weapon
-        { id = 8024, lvl = 10, dur = 300, weapon = true, mutex = "imbue" }, -- Flametongue Weapon
-        { id = 8033, lvl = 20, dur = 300, weapon = true, mutex = "imbue" }, -- Frostbrand Weapon
-        { id = 8232, lvl = 30, dur = 300, weapon = true, mutex = "imbue" }, -- Windfury Weapon
+        { id = 8017, lvl = 1,  dur = 300, weapon = true, mutex = "imbue", mutexDefault = true, forever = { dur = 3600 } }, -- Rockbiter Weapon
+        { id = 8024, lvl = 10, dur = 300, weapon = true, mutex = "imbue", forever = { dur = 3600 } }, -- Flametongue Weapon
+        { id = 8033, lvl = 20, dur = 300, weapon = true, mutex = "imbue", forever = { dur = 3600 } }, -- Frostbrand Weapon
+        { id = 8232, lvl = 30, dur = 300, weapon = true, mutex = "imbue", forever = { dur = 3600 } }, -- Windfury Weapon
     },
     WARLOCK = {
         -- same shape as the mage armors: Skin -> Demon Armor upgrades in
@@ -166,7 +200,7 @@ ns.BUFF_LINES = {
         { id = 28176, lvl = 62, dur = 1800, mutex = "armor", tbc = true },    -- Fel Armor
     },
     WARRIOR = {
-        { id = 6673,  lvl = 1,  dur = 120 },                                  -- Battle Shout
+        { id = 6673,  lvl = 1,  dur = 120, forever = { dur = 180 } },                                  -- Battle Shout
         { id = 469,   lvl = 68, dur = 120, tbc = true },                      -- Commanding Shout
     },
 }
@@ -179,4 +213,31 @@ function ns.DefaultWarn(dur)
     if dur < 600 then return 30 end        -- 5 - 10 min
     if dur < 1800 then return 60 end       -- 10 - 30 min
     return 180                             -- >= 30 min
+end
+
+-- The line as it applies to THIS client, or nil when it does not exist here.
+-- Every consumer goes through this instead of reading line.tbc itself.
+-- Forever merges the line's `forever` overrides into a (cached) copy; the
+-- id stays the same, so config keys are shared across flavors.
+local resolved = {}
+function ns.ResolveLine(line)
+    if ns.isForever then
+        if line.forever == false or line.tbc then return nil end
+        local overrides = line.forever
+        if not overrides then return line end
+        local copy = resolved[line]
+        if not copy then
+            copy = {}
+            for k, v in pairs(line) do copy[k] = v end
+            for k, v in pairs(overrides) do
+                if v == false then copy[k] = nil else copy[k] = v end
+            end
+            copy.forever = nil
+            resolved[line] = copy
+        end
+        return copy
+    end
+    if line.foreverOnly then return nil end
+    if line.tbc and not ns.isTBC then return nil end
+    return line
 end

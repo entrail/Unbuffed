@@ -186,6 +186,36 @@ test("where=range: inside an instance the provider must have zoned in", function
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "no UnitPhaseReason -> shown")
 end)
 
+-- live report 2026-11-22: UnitPhaseReason does NOT flag a member still
+-- standing outside the dungeon (same phase, other map) - every class's
+-- buffs were asked for before that class had zoned in
+test("where=range: a provider still outside the dungeon (same phase, other map) is not asked", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.party = { "MAGE" }
+        m.state.inInstance = true
+        m.state.unitMap = { player = 1581, party1 = 1436 } -- me in the dungeon, mage in Westfall
+    end)
+    track(b, 1459, { where = "range" })
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "mage outside -> quiet")
+    b.m.state.unitMap.party1 = 1581
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "mage zoned in -> nag")
+    -- another floor of the same dungeon: own map, same map group
+    b.m.state.unitMap.party1 = 1582
+    b.m.state.mapGroups = { [1581] = 7, [1582] = 7 }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "other floor -> still inside")
+    -- a dungeon without a uiMap: I have none, the mage outside has one
+    b.m.state.unitMap = { player = false, party1 = 1436 }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "no map here, mage on one -> outside")
+    b.m.state.unitMap = { player = false, party1 = false }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "both without map -> inside")
+    -- the client cannot tell their map -> fail open
+    b.m.state.unitMap = { player = 1581, party1 = false }
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "their map unknown -> shown")
+    b.m.C_Map = nil
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "no C_Map -> shown")
+end)
+
 test("where=range gates group bars by member range", function()
     local b = druidBoot(function(m)
         m.state.party = { "WARRIOR" }
@@ -242,6 +272,13 @@ test("missing icon shows the member that was last active", function()
     assertEqual(vis[1].icon, "tex:13163", "icon follows the last active member")
 end)
 
+-- TBC Anniversary 2.5.6 as the live client reports itself (project id AND
+-- all six GetBuildInfo returns, Interface 20506)
+local function tbcClient(m)
+    m.WOW_PROJECT_ID = 5
+    m.GetBuildInfo = function() return "2.5.6", "69795", "Sep 1 2026", 20506, "Version 2.5.6", "Release" end
+end
+
 test("tbc lines skipped on era, included on tbc", function()
     local names = {
         [168] = "Frost Armor", [7302] = "Ice Armor", [6117] = "Mage Armor",
@@ -256,7 +293,7 @@ test("tbc lines skipped on era, included on tbc", function()
     assertTrue(eraBoot.ns.entryByKey[30482] == nil, "era: no Molten Armor entry")
 
     local tbcBoot = T.boot(function(m)
-        m.WOW_PROJECT_ID = 5
+        tbcClient(m)
         m.state.class = "MAGE"
         m.state.spellNames = names
         m.state.spellbook = { "Frost Armor", "Molten Armor" }
@@ -353,7 +390,7 @@ test("horde on era sees no paladin buffs; on tbc it does", function()
     assertFalse(hasPaladin(horde), "era horde: no blessings")
 
     local hordeTbc = T.boot(function(m)
-        m.WOW_PROJECT_ID = 5
+        tbcClient(m)
         m.state.class = "DRUID"
         m.state.faction = "Horde"
         m.state.spellNames = names
@@ -728,14 +765,18 @@ end)
 
 test("level gate: low-level providers cannot owe high-level buffs", function()
     local b = blessingBoot({ "PALADIN" })
-    track(b, 20217) -- Kings (talent, min level 14)
+    track(b, 20217) -- Kings (11-point talent: level 20 at the earliest, as the client data says)
     b.m.state.partyLevels = { 5 }
     b.m.Fire("GROUP_ROSTER_UPDATE")
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "level 5 paladin: no Kings nag")
 
-    b.m.state.partyLevels = { 14 }
+    b.m.state.partyLevels = { 19 }
     b.m.Fire("GROUP_ROSTER_UPDATE")
-    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "level 14: Kings possible")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 0, "level 19: still no Kings nag")
+
+    b.m.state.partyLevels = { 20 }
+    b.m.Fire("GROUP_ROSTER_UPDATE")
+    assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "level 20: Kings possible")
 
     -- group entries gate on their LOWEST member line: fortitude needs L1
     -- but Prayer needs L48 - a level 1 priest still owes basic Fortitude

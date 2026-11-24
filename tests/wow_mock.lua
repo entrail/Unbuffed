@@ -34,6 +34,9 @@ function frameMethods.RegisterUnitEvent(self, e) self.__events[e] = true end
 function frameMethods.UnregisterEvent(self, e) self.__events[e] = nil end
 function frameMethods.UnregisterAllEvents(self) self.__events = {} end
 function frameMethods.SetScript(self, k, fn) self.__scripts[k] = fn end
+-- which mouse edges a button listens to ("AnyUp" alone never casts on the
+-- Retail engine while it acts on key-down)
+function frameMethods.RegisterForClicks(self, ...) self.__clicks = { ... } end
 function frameMethods.GetScript(self, k) return self.__scripts[k] end
 
 -- The client protects these methods on secure frames during combat lockdown
@@ -113,6 +116,8 @@ return function()
         inInstance = false,
         unitRange = {},   -- ["party1"] = false: member out of range (default in)
         unitPhased = {},  -- ["party1"] = true: different phase (not in my instance)
+        unitMap = {},     -- ["party1"] = 1429: uiMap id (false = no map); default = mine
+        mapGroups = {},   -- [uiMapID] = map group id (multi-floor dungeons)
         -- US-54 weapon temp enchants
         inventory = {},      -- [16]/[17] = equipped item id
         items = {},          -- [itemID] = { name=, equipLoc=, ... }
@@ -146,6 +151,10 @@ return function()
     M.STANDARD_TEXT_FONT = "Fonts\\FRIZQT__.TTF"
     M.WOW_PROJECT_BURNING_CRUSADE_CLASSIC = 5
     M.WOW_PROJECT_ID = 2
+    -- Classic Era with all six returns of the live client: version, build,
+    -- date, Interface number, localized version, build type. The 4th
+    -- (Interface number) is what tells Forever apart.
+    M.GetBuildInfo = function() return "1.15.9", "70003", "Sep 1 2026", 11509, "Version 1.15.9", "Release" end
 
     M.C_AddOns = { GetAddOnMetadata = function() return "test" end }
     M.C_Timer = {
@@ -215,6 +224,20 @@ return function()
         if M.state.unitPhased[unit] then return 0 end
         return nil
     end
+    -- party member maps reach the client at any distance; UnitPhaseReason
+    -- does NOT report "still outside the dungeon" - only the map tells
+    M.C_Map = {
+        GetBestMapForUnit = function(unit)
+            local m = M.state.unitMap[unit]
+            if m == false then return nil end
+            if m ~= nil then return m end
+            if unit ~= "player" and M.state.unitMap.player ~= nil then
+                return M.C_Map.GetBestMapForUnit("player")
+            end
+            return M.state.inInstance and 1581 or 1429
+        end,
+        GetMapGroupID = function(id) return M.state.mapGroups[id] end,
+    }
 
     M.GetNumSpellTabs = function() return 1 end
     M.GetSpellTabInfo = function() return "Tab", "icon", 0, #M.state.spellbook end
@@ -224,9 +247,23 @@ return function()
 
     -- US-54: weapon temp enchants + the inventory/item lookups gating them.
     -- Expirations are REMAINING milliseconds, like the live API.
+    -- a slot holds one record or (Forever) a list of them; enchantType is an
+    -- Enum.ItemEnchantType value (1 permanent / 2 temporary / 3 imbue,
+    -- default temporary). The legacy global only ever sees type Temporary.
+    local function slotEnchants(slot)
+        local rec = M.state.weaponEnchants[slot]
+        if not rec then return {} end
+        return rec[1] and rec or { rec }
+    end
+    M.__slotEnchants = slotEnchants
+    local function legacyEnchant(slot)
+        for _, rec in ipairs(slotEnchants(slot)) do
+            if (rec.enchantType or 2) == 2 then return rec end
+        end
+        return nil
+    end
     M.GetWeaponEnchantInfo = function()
-        local w = M.state.weaponEnchants
-        local mh, oh = w.mh, w.oh
+        local mh, oh = legacyEnchant("mh"), legacyEnchant("oh")
         return mh and true or false, mh and mh.remainingMs, mh and (mh.charges or 0), mh and mh.enchantID,
             oh and true or false, oh and oh.remainingMs, oh and (oh.charges or 0), oh and oh.enchantID
     end
@@ -272,6 +309,12 @@ return function()
         return not M.state.unitFar[unit]
     end
     M.GetRealmName = function() return "Realm" end
+    -- one GUID per PERSON (derived from the name), so re-dealt party tokens
+    -- are told apart like on the live client
+    M.UnitGUID = function(unit)
+        local name = M.UnitName(unit)
+        return name and ("Player-1-" .. name) or nil
+    end
     M.UnitName = function(unit)
         if unit == "player" then return "Me" end
         local i = tostring(unit):match("^party(%d)$")
@@ -279,6 +322,200 @@ return function()
             return (M.state.partyNames and M.state.partyNames[tonumber(i)]) or ("Party" .. i)
         end
         return nil
+    end
+
+    -- --------------------------------------------------- WoW Forever
+    -- Call from a boot setup() to turn this mock into the Forever client:
+    -- the Retail 12.x API surface as measured in-game on 2026-09-18
+    -- (tools/ForeverProbe). The classic spell / aura / spellbook / item
+    -- globals are GONE, their C_ twins return tables, and while
+    -- state.aurasSecret is set (= any combat on the live client) a read by
+    -- index THROWS and a read by name returns a plain nil although the
+    -- buff is up.
+    --   state.spellbook entries may be tables there:
+    --     { name =, itemType = (1 spell / 2 FUTURE spell / 4 flyout),
+    --       isPassive =, subName = }
+    function M.UseForeverAPI()
+        local legacyInstant, legacyInfo = M.GetItemInfoInstant, M.GetItemInfo
+        for _, gone in ipairs({ "GetNumSpellTabs", "GetSpellTabInfo", "GetSpellBookItemName",
+            "GetSpellInfo", "GetSpellTexture", "UnitBuff", "GetItemInfo", "GetItemInfoInstant" }) do
+            M[gone] = nil
+        end
+        -- project constants of the live client (build 1.60.1.70170+):
+        -- MAINLINE = 1 / CLASSIC = 2 on every game type, the camelot game
+        -- type adds WOW_PROJECT_CAMELOT = 18 and sets WOW_PROJECT_ID to it;
+        -- no BURNING_CRUSADE_CLASSIC. Builds up to 70124 reported ID 1.
+        M.WOW_PROJECT_MAINLINE = 1
+        M.WOW_PROJECT_CLASSIC = 2
+        M.WOW_PROJECT_BURNING_CRUSADE_CLASSIC = nil
+        M.WOW_PROJECT_CAMELOT = 18
+        M.WOW_PROJECT_ID = 18
+        M.GetBuildInfo = function() return "1.60.1", "70205", "Oct 2 2026", 16001, "Version 1.60.1", "Release" end
+        M.Enum = {
+            SpellBookSpellBank = { Player = 0, Pet = 1 },
+            SpellBookItemType = { None = 0, Spell = 1, FutureSpell = 2, PetAction = 3, Flyout = 4 },
+        }
+        -- secret values are modelled as marked tables: any arithmetic or
+        -- comparison on one errors, like the real thing
+        M.SECRET = setmetatable({ __secret = true }, {
+            __eq = function() error("attempt to compare a secret value", 2) end,
+            __lt = function() error("attempt to compare a secret value", 2) end,
+            __concat = function() error("attempt to concatenate a secret value", 2) end,
+        })
+        M.issecretvalue = function(v) return type(v) == "table" and rawget(v, "__secret") == true end
+        M.C_Secrets = {
+            ShouldAurasBeSecret = function() return M.state.aurasSecret and true or false end,
+        }
+        M.C_Spell = {
+            GetSpellName = function(id) return M.state.spellNames[id] end,
+            GetSpellTexture = function(id) return "tex:" .. tostring(id) end,
+        }
+        -- a book entry's spell id: explicit, else the LOWEST id carrying its
+        -- name in state.spellNames - so a test can add a same-named hidden
+        -- proc spell under a higher id and it stays out of the book
+        local function idByName(name)
+            local best
+            for id, n in pairs(M.state.spellNames) do
+                if n == name and (not best or id < best) then best = id end
+            end
+            return best
+        end
+        local function bookItem(i)
+            local e = M.state.spellbook[i]
+            if type(e) == "string" then e = { name = e } end
+            if not e then return nil end
+            return { name = e.name, itemType = e.itemType, isPassive = e.isPassive,
+                subName = e.subName, spellID = e.spellID or idByName(e.name) }
+        end
+        M.C_SpellBook = {
+            GetNumSpellBookSkillLines = function() return 1 end,
+            GetSpellBookSkillLineInfo = function()
+                return { name = "Tab", itemIndexOffset = 0, numSpellBookItems = #M.state.spellbook,
+                    shouldHide = false, offSpecID = 0 }
+            end,
+            GetSpellBookItemInfo = function(i, bank)
+                assert(bank == 0, "spell bank enum expected, got " .. tostring(bank))
+                local e = bookItem(i)
+                if not e then return nil end
+                return { name = e.name, itemType = e.itemType or 1, isPassive = e.isPassive or false,
+                    isOffSpec = false, spellID = e.spellID }
+            end,
+            GetSpellBookItemName = function(i, bank)
+                assert(bank == 0, "spell bank enum expected, got " .. tostring(bank))
+                local e = bookItem(i)
+                if not e then return nil end
+                return e.name, e.subName or ""
+            end,
+        }
+        -- Aura secrecy is PER AURA on the live client (build 71037 docs):
+        -- in combat (state.aurasSecret) every buff is secret unless its
+        -- record says neverSecret; out of combat only alwaysSecret records
+        -- are. A secret aura comes back as a secret TABLE (indexing it
+        -- throws, canaccesstable says no) - or, with record.secretFields,
+        -- as a plain table of secret values. Instance ids are plain numbers
+        -- (stable per record) unless state.instanceIDsSecret.
+        local function buffList(unit)
+            return (unit == nil or unit == "player") and M.state.buffs
+                or M.state.unitBuffs[unit] or {}
+        end
+        M.__nextAuraID = M.__nextAuraID or 100
+        local function instanceID(b)
+            if not b.auraInstanceID then
+                M.__nextAuraID = M.__nextAuraID + 1
+                b.auraInstanceID = M.__nextAuraID
+            end
+            return b.auraInstanceID
+        end
+        local function secretNow(b)
+            if b.alwaysSecret then return true end
+            return M.state.aurasSecret and not b.neverSecret or false
+        end
+        local SECRET_TABLE_MT = { __index = function() error("attempt to index a secret table", 2) end }
+        local function auraData(b)
+            if secretNow(b) then
+                if b.secretFields then
+                    return { name = M.SECRET, duration = M.SECRET, expirationTime = M.SECRET,
+                        sourceUnit = M.SECRET, spellId = M.SECRET, auraInstanceID = instanceID(b) }
+                end
+                return setmetatable({ __secretTable = true }, SECRET_TABLE_MT)
+            end
+            return { name = b.name, duration = b.duration or 0, expirationTime = b.expirationTime or 0,
+                sourceUnit = b.source, spellId = b.spellId, auraInstanceID = instanceID(b) }
+        end
+        M.canaccesstable = function(t) return rawget(t, "__secretTable") == nil end
+        M.C_Secrets.ShouldUnitAuraInstanceBeSecret = function(unit, id)
+            for _, b in ipairs(buffList(unit)) do
+                if b.auraInstanceID == id then return secretNow(b) end
+            end
+            return false
+        end
+        -- tests may break a single field's readability: record.timingSecret
+        local function withTiming(b, data)
+            if b.timingSecret and rawget(data, "__secretTable") == nil then
+                data.duration, data.expirationTime = M.SECRET, M.SECRET
+            end
+            return data
+        end
+        M.C_UnitAuras = {
+            GetUnitAuraInstanceIDs = function(unit, filter)
+                assert(filter == "HELPFUL", "buff filter expected, got " .. tostring(filter))
+                if M.state.instanceIDsSecret and M.state.aurasSecret then
+                    return setmetatable({ __secretTable = true }, SECRET_TABLE_MT)
+                end
+                local ids = {}
+                for _, b in ipairs(buffList(unit)) do ids[#ids + 1] = instanceID(b) end
+                return ids
+            end,
+            GetAuraDataByAuraInstanceID = function(unit, id)
+                for _, b in ipairs(buffList(unit)) do
+                    if b.auraInstanceID == id then return withTiming(b, auraData(b)) end
+                end
+                return nil
+            end,
+            GetBuffDataByIndex = function(unit, i)
+                if M.state.aurasSecret then
+                    error("GetBuffDataByIndex(): Auras cannot be accessed when secret while tainted by 'Unbuffed'", 2)
+                end
+                local b = buffList(unit)[i]
+                if not b then return nil end
+                return withTiming(b, auraData(b))
+            end,
+            GetAuraDataBySpellName = function(unit, name)
+                if M.state.aurasSecret then return nil end -- NOT "missing"!
+                local list = (unit == nil or unit == "player") and M.state.buffs
+                    or M.state.unitBuffs[unit] or {}
+                for i, b in ipairs(list) do
+                    if b.name == name then return { name = b.name, auraInstanceID = i } end
+                end
+                return nil
+            end,
+        }
+        -- UnitInRange is tagged SecretReturns on the live build: addons
+        -- only ever get secret values from it. UnitDistanceSquared stays
+        -- plain (state.unitDistSq[unit], default 10 yd).
+        M.UnitInRange = function() return M.SECRET, M.SECRET end
+        M.UnitDistanceSquared = function(unit)
+            local d = M.state.unitDistSq and M.state.unitDistSq[unit]
+            return d or 100, true
+        end
+        M.Enum.WeaponSlot = { MainHand = 0, OffHand = 1, Ranged = 2 }
+        M.Enum.ItemEnchantType = { None = 0, Permanent = 1, Temporary = 2, Imbue = 3 }
+        M.C_Item = {
+            GetItemInfoInstant = legacyInstant, GetItemInfo = legacyInfo,
+            -- every enchant of the slot incl. the Imbue type the shaman
+            -- imbues and rogue poisons use on Forever (spell effect 360)
+            GetWeaponEnchantInfo = function(slotID)
+                local slot = assert(({ [0] = "mh", [1] = "oh" })[slotID],
+                    "weapon slot enum expected, got " .. tostring(slotID))
+                local list = {}
+                for _, rec in ipairs(M.__slotEnchants(slot)) do
+                    list[#list + 1] = { hasEnchant = true, enchantType = rec.enchantType or 2,
+                        timeLeft = rec.remainingMs or 0, charges = rec.charges or 0,
+                        enchantID = rec.enchantID or 0, enchantIconID = 0 }
+                end
+                return list
+            end,
+        }
     end
 
     return M

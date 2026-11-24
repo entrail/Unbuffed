@@ -1087,6 +1087,14 @@ local function BuildWindow()
     ccDismissLabel:SetText(L["Dismissing"])
     window.ccDismiss = ccDismiss
     AddTip(ccDismiss, L["Dismissing in combat"], L["Let the right-click dismiss menu open on incoming-buff icons while you are in combat. Asking for a rebuff in party chat is never blocked."])
+    -- WoW Forever: icons never cast (ns.ClicksEnabled), so "Buffing" has
+    -- nothing to allow - drop it and let Dismissing take its place
+    if ns.isForever then
+        ccCast:Hide()
+        ccCastLabel:Hide()
+        ccDismiss:ClearAllPoints()
+        ccDismiss:SetPoint("LEFT", clickLabel, "RIGHT", 10, 0)
+    end
 
     -- rebuff request templates (US-23), framed by separators: one for a
     -- buff already gone, one for a buff still up but running out - the
@@ -1332,8 +1340,22 @@ local function PrintDebug()
     print(format("Unbuffed: class=%s entries=%d tracked=%d ticker=%s inCombat=%s testMode=%s",
         tostring(ns.playerClass), #ns.entries, tracked,
         tostring(ns.ticker ~= nil), tostring(ns.inCombat), tostring(ns.testMode)))
+    -- which API family is live, and whether the client is hiding aura data
+    -- right now (WoW Forever does for the length of every fight)
+    print(format("Unbuffed: icons=%s", ns.ClicksEnabled() and "clickable" or "display only"))
+    print(format("Unbuffed: client=%s (toc %s) aurasSecret=%s frozenSnapshot=%s",
+        ns.isForever and "Forever" or (ns.isTBC and "TBC" or "Era"),
+        tostring(GetBuildInfo and select(4, GetBuildInfo()) or "?"),
+        tostring(ns.api.AurasSecret()), tostring(ns.aurasFrozen or false)))
     if ns.failedEvents then
         print("Unbuffed: FAILED event registrations: " .. table.concat(ns.failedEvents, ", "))
+    end
+    local log = UnbuffedDB and UnbuffedDB.errorLog
+    if log and #log > 0 then
+        print(format("Unbuffed: %d distinct error(s) logged - /unbuffed errors", #log))
+    end
+    for _, slot in ipairs({ "mh", "oh" }) do
+        print(format("  weapon enchants %s: %s", slot, ns.api.DescribeWeaponEnchants(slot)))
     end
     if ns.PartyAnchorFrame then
         for i = 1, 4 do
@@ -1347,6 +1369,87 @@ local function PrintDebug()
     end
 end
 
+-- /unbuffed errors [clear]: the error log kept by ns.Safecall (Core.lua)
+local function PrintErrors(clear)
+    local log = UnbuffedDB and UnbuffedDB.errorLog
+    if clear then
+        if UnbuffedDB then UnbuffedDB.errorLog = nil end
+        print("Unbuffed: error log cleared.")
+        return
+    end
+    if not log or #log == 0 then
+        print("Unbuffed: no errors logged.")
+        return
+    end
+    for i, e in ipairs(log) do
+        print(format("Unbuffed error %d (x%d, %s): %s", i, e.count or 1, tostring(e.first), e.msg))
+    end
+    print("Unbuffed: full stacks are in SavedVariables (UnbuffedDB.errorLog); '/unbuffed errors clear' empties it.")
+end
+
+-- /unbuffed adebug: what the client lets us read of my buffs right now,
+-- and what the tracker makes of it (Forever aura secrecy diagnostics)
+local function PrintAuraDebug(unit)
+    unit = (unit and unit ~= "") and unit or "player"
+    if unit ~= "player" and not unit:find("^party[1-4]$") then
+        print("Unbuffed: adebug takes player or party1 .. party4")
+        return
+    end
+    if not UnitExists(unit) then
+        print("Unbuffed: " .. unit .. " does not exist")
+        return
+    end
+    local lines, total, complete = ns.api.DescribeBuffs(unit)
+    print(format("Unbuffed aura scan %s (%s): aurasSecret=%s readable=%d instances=%s complete=%s",
+        unit, tostring(ns.api.UnitNameSafe(unit)), tostring(ns.api.AurasSecret()), #lines,
+        tostring(total or "n/a"), tostring(complete)))
+    for _, l in ipairs(lines) do print("  read: " .. l) end
+    if unit ~= "player" then
+        -- the gates ComputeGroupVisible / the "in range" rule apply
+        local okR, inRange, checked = pcall(UnitInRange, unit)
+        local okD, distSq, dChecked = pcall(UnitDistanceSquared or error, unit)
+        print(format("  gates: connected=%s dead=%s visible=%s samePhase=%s nearby=%s inMyInstance=%s",
+            tostring(UnitIsConnected(unit)), tostring(UnitIsDeadOrGhost(unit)),
+            tostring(UnitIsVisible and UnitIsVisible(unit)), tostring(ns.api.UnitSamePhase(unit)),
+            tostring(ns.api.UnitNearby(unit)), tostring(ns.api.UnitInMyInstance(unit))))
+        local getMap = C_Map and C_Map.GetBestMapForUnit
+        local okM1, myMap = pcall(getMap or error, "player")
+        local okM2, theirMap = pcall(getMap or error, unit)
+        local function show(ok, v)
+            if not ok then return "n/a" end
+            return ns.api.IsSecret(v) and "SECRET" or tostring(v)
+        end
+        print(format("  map: mine %s, theirs %s, instance %s", show(okM1, myMap), show(okM2, theirMap),
+            tostring(IsInInstance and IsInInstance() or false)))
+        print(format("  range: UnitInRange %s, UnitDistanceSquared %s",
+            okR and ((ns.api.IsSecret(inRange) or ns.api.IsSecret(checked)) and "SECRET"
+                or (tostring(inRange) .. "/" .. tostring(checked))) or "n/a",
+            okD and ((ns.api.IsSecret(distSq) or ns.api.IsSecret(dChecked)) and "SECRET"
+                or format("%s yd/%s", type(distSq) == "number" and format("%.0f", math.sqrt(distSq)) or "?",
+                    tostring(dChecked))) or "n/a"))
+        local i = tonumber(unit:match("%d"))
+        local member = ns.ComputeGroupVisible(GetTime())[i]
+        if not member then
+            print("  bar: NONE (no data for this member right now)")
+        else
+            local names = {}
+            for _, v in ipairs(member.list) do names[#names + 1] = v.entry.primaryName .. "=" .. v.state end
+            print("  bar: " .. (#names > 0 and table.concat(names, ", ") or "nothing missing"))
+        end
+    end
+    local auras, frozen = ns.ScanUnitAuras(unit, GetTime())
+    if not auras then
+        print("  tracker: UNKNOWN (never readable since login)")
+        return
+    end
+    for name, a in pairs(auras) do
+        print(format("  tracker: %s - %s%s", name,
+            a.remaining and format("%.0fs left", a.remaining) or "no timer",
+            a.instanceID and "" or " (not pinned to an instance)"))
+    end
+    print("  tracker frozen=" .. tostring(frozen))
+end
+
 ns.OnLogin(function()
     SLASH_UNBUFFED1 = "/unbuffed"
     SLASH_UNBUFFED2 = "/ubf"
@@ -1358,6 +1461,34 @@ ns.OnLogin(function()
             -- US-54 diagnostics: raw GetWeaponEnchantInfo readings to chat
             ns.db.weaponDebug = not ns.db.weaponDebug or nil
             print("Unbuffed: weapon enchant debug " .. (ns.db.weaponDebug and "ON" or "OFF"))
+        elseif msg == "clicks" or msg == "clicks on" or msg == "clicks off" then
+            -- clickable icons vs. display only (ns.ClicksEnabled in Core.lua);
+            -- arming or disarming the secure targets is protected, so the
+            -- switch only flips between fights. Not offered on Forever.
+            if ns.isForever then
+                print("Unbuffed: icons are display only on WoW Forever - click-to-cast is not available there.")
+            elseif InCombatLockdown() then
+                print("Unbuffed: clickable icons can only be switched out of combat.")
+            else
+                if msg == "clicks" then
+                    ns.db.clickable = not ns.ClicksEnabled()
+                else
+                    ns.db.clickable = (msg == "clicks on")
+                end
+                print("Unbuffed: icons are now " .. (ns.ClicksEnabled()
+                    and "CLICKABLE (fixed positions during a fight)"
+                    or "DISPLAY ONLY (always packed from the first position)"))
+                ns.RefreshTracker()
+            end
+        elseif msg == "errors" or msg == "errors clear" then
+            ns.Safecall(PrintErrors, msg == "errors clear")
+        elseif msg:find("^adebug") then
+            ns.Safecall(PrintAuraDebug, msg:match("^adebug%s*(%S*)$"))
+        elseif msg == "cdebug" then
+            -- Forever diagnostics: which of my cast events ns.NoteOwnCast
+            -- counts or ignores while the client hides auras in combat
+            ns.db.castDebug = not ns.db.castDebug or nil
+            print("Unbuffed: cast debug " .. (ns.db.castDebug and "ON" or "OFF"))
         else
             ToggleWindow()
         end

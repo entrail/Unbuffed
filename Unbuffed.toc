@@ -1,11 +1,12 @@
-﻿## Interface: 11509
+﻿## Interface: 16001, 11509
 ## Title: Unbuffed
 ## Notes: Shows the buffs you don't have: missing or expiring buffs appear as bouncing icons - yours, the ones your party owes you (click to ask in chat), and yours missing on party members (click to buff them).
 ## Author: Entrail09
-## Version: 1.6.1
+## Version: 1.7.0
 ## SavedVariables: UnbuffedDB
 
 Core.lua
+Compat.lua
 Locales\ruRU.lua
 BuffData.lua
 Tracker.lua

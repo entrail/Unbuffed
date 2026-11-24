@@ -148,14 +148,77 @@ function ns.OnLogin(fn) table.insert(loginCallbacks, fn) end
 -- run fn, surfacing errors in chat (script errors are usually disabled,
 -- which turns any bug into a silent no-op - unacceptable while debugging).
 -- Consecutive identical errors print once (the 1 s ticker would spam).
+-- Every distinct error is also kept, with its stack, in
+-- UnbuffedDB.errorLog (account-wide, outside the profiles) so a bug report
+-- can be read straight from SavedVariables; /unbuffed errors lists it.
 local lastError
+local ERROR_LOG_MAX = 20
+
+local function LogError(err, stack)
+    if type(UnbuffedDB) ~= "table" then return end
+    local log = UnbuffedDB.errorLog
+    if type(log) ~= "table" then log = {}; UnbuffedDB.errorLog = log end
+    local msg = tostring(err)
+    for _, e in ipairs(log) do
+        if e.msg == msg then
+            e.count = (e.count or 1) + 1
+            e.last = date and date("%Y-%m-%d %H:%M:%S") or nil
+            return
+        end
+    end
+    table.insert(log, {
+        msg = msg, stack = stack, count = 1,
+        first = date and date("%Y-%m-%d %H:%M:%S") or nil,
+        version = ns.version, client = select(4, GetBuildInfo()),
+    })
+    while #log > ERROR_LOG_MAX do table.remove(log, 1) end
+end
+
+local function ErrorHandler(err)
+    -- a secret value in an error message would throw again on tostring
+    if issecretvalue and issecretvalue(err) then err = "<secret value>" end
+    local stack = debugstack and debugstack(2, 12, 0) or nil
+    return { err = err, stack = stack }
+end
+
 function ns.Safecall(fn, ...)
-    local ok, err = pcall(fn, ...)
-    if not ok and err ~= lastError then
-        lastError = err
-        print("|cffff5555Unbuffed error:|r " .. tostring(err))
+    -- Lua 5.1 xpcall passes no arguments: wrap only when there are some
+    -- (the 1 s ticker calls with none)
+    local ok, res
+    local n = select("#", ...)
+    if n == 0 then
+        ok, res = xpcall(fn, ErrorHandler)
+    else
+        local args = { ... }
+        ok, res = xpcall(function() return fn(unpack(args, 1, n)) end, ErrorHandler)
+    end
+    if not ok then
+        local err = type(res) == "table" and res.err or res
+        LogError(err, type(res) == "table" and res.stack or nil)
+        if err ~= lastError then
+            lastError = err
+            print("|cffff5555Unbuffed error:|r " .. tostring(err))
+        end
     end
     return ok
+end
+
+-- Click-to-cast rests on secure buttons, and those may only be created,
+-- moved and re-armed out of combat - which is the ONLY reason icons are
+-- pinned to fixed slots for the length of a fight (a buff coming back
+-- leaves a gap instead of the row closing up). With clicking off nothing
+-- protected is left: icons are plain display, always pack from the first
+-- position and grow in the configured direction, in combat too.
+--   WoW Forever: ALWAYS display only. Its Retail-engine addon rules made
+--   click-to-cast unreliable (user decision 2026-11-22: no click option
+--   there at all, not even the opt-in), so no secure button is ever built.
+--   Era / TBC: ns.db.clickable = true / false is the explicit choice
+--   (/unbuffed clicks), nil = on.
+function ns.ClicksEnabled()
+    if ns.isForever then return false end
+    local choice = ns.db and ns.db.clickable
+    if choice == nil then return true end
+    return choice and true or false
 end
 
 -- US-57 combat click rules. nil = on, so saves from before the options

@@ -146,4 +146,5 @@ L["Let the right-click dismiss menu open on incoming-buff icons while you are in
 L["Rebuff request"] = "Просьба обновить эффект"
 L["Sent to party chat when you click an incoming-buff icon."] = "Отправляется в чат группы, когда вы щелкаете по значку входящего эффекта."
 L["the missing buff's name"] = "название отсутствующего эффекта"
+L["In combat the game hides buffs from addons: showing the state from before the fight."] = "В бою игра скрывает эффекты от модификаций: показано состояние на момент начала боя."
 L["the providing class"] = "класс того, кто его накладывает"

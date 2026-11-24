@@ -239,10 +239,13 @@ local function CreateBarIcon(bar, index)
     slot:SetScript("OnEnter", function(self)
         if self.spellID then
             ns.SetBuffTooltip(self, self.spellID)
-            GameTooltip:AddLine(format(ns.CombatCastAllowed()
-                and L["Click: cast it on %s"]
-                or L["Click: cast it on %s (out of combat)"],
-                self.memberName or "?"), 0.6, 0.9, 0.6)
+            if ns.ClicksEnabled() then -- display-only icons promise nothing
+                GameTooltip:AddLine(format(ns.CombatCastAllowed()
+                    and L["Click: cast it on %s"]
+                    or L["Click: cast it on %s (out of combat)"],
+                    self.memberName or "?"), 0.6, 0.9, 0.6)
+            end
+            ns.AddFrozenHint()
             GameTooltip:Show()
         end
     end)
@@ -269,12 +272,15 @@ local function EnsureBarTarget(bar, index)
     if t then return t end
     if InCombatLockdown() then return nil end
     t = CreateFrame("Button", nil, ns.SecureLayer(), "SecureActionButtonTemplate")
-    t:RegisterForClicks("AnyUp")
+    ns.RegisterTargetClicks(t) -- both edges on the Retail engine, see Display.lua
     -- hard-targeted macro, NOT spell+unit: the macro conditional has no
     -- fallback branch, so an out-of-range/out-of-sight member gives the
     -- red error instead of auto-self-cast silently buffing ME
     t:SetAttribute("type", "macro")
     t:EnableMouse(false)
+    -- names the member this cast goes to, for the Forever mid-fight
+    -- bookkeeping (ns.NoteOwnCast in Tracker.lua)
+    t:SetScript("PostClick", function(self) ns.NoteClick(self.entryKey, bar.unit) end)
     t:SetScript("OnEnter", function(self)
         local slot = self.slot
         local onEnter = slot and slot:GetScript("OnEnter")
@@ -449,7 +455,23 @@ end
 -- could use - the ones showing now, then a reservation per buff that could
 -- drop next. In combat only the insecure blocker is still ours to touch
 -- (see ns.SetTargetActive in Display.lua).
+local function DisarmBarTarget(t)
+    t.slot, t.entryKey = nil, nil
+    t.armed, t.fallbackSlot = nil, nil
+    t:SetAttribute("macrotext", nil)
+    ns.SetTargetActive(t, false)
+end
+
 local function SyncBarTargets(bar, data, shown, size, inCombat)
+    -- display-only (ns.ClicksEnabled, the WoW Forever default): no targets
+    -- and no slot plan, so AssignBarSlots packs from the first position
+    if not ns.ClicksEnabled() then
+        bar.slotPlan = nil
+        if not inCombat then
+            for _, t in pairs(bar.targets) do DisarmBarTarget(t) end
+        end
+        return
+    end
     local castNow = ns.CastAllowedNow()
     if inCombat then
         -- live only for the buff it was armed with - see SyncTargets
@@ -496,12 +518,7 @@ local function SyncBarTargets(bar, data, shown, size, inCombat)
     bar.slotPlan = map
     for j = #plan + 1, (bar.iconCount or 0) do
         local t = bar.targets[j]
-        if t then
-            t.slot, t.entryKey = nil, nil
-            t.armed, t.fallbackSlot = nil, nil
-            t:SetAttribute("macrotext", nil)
-            ns.SetTargetActive(t, false)
-        end
+        if t then DisarmBarTarget(t) end
     end
 end
 

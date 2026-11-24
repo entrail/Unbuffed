@@ -292,12 +292,32 @@ end
 -- fallback - another player's rank is unknowable. Shared with GroupBars.lua.
 function ns.SetBuffTooltip(anchor, spellID)
     GameTooltip:SetOwner(anchor, "ANCHOR_RIGHT")
-    local name = GetSpellInfo(spellID)
+    local name = ns.api.GetSpellName(spellID)
     local slot = name and ns.bookSlots and ns.bookSlots[name]
-    if slot and GameTooltip.SetSpellBookItem then
-        GameTooltip:SetSpellBookItem(slot, BOOKTYPE_SPELL or "spell")
-    else
+    -- the book-slot tooltip takes a different second argument per client
+    -- (Compat.lua); false = not available, fall back to the plain id
+    if not (slot and ns.api.SetSpellBookTooltip(GameTooltip, slot)) then
         GameTooltip:SetSpellByID(spellID)
+    end
+end
+
+-- Forever hides aura data for the length of a fight (see ns.ScanUnitAuras in
+-- Tracker.lua); say so, or a buff that was dispelled mid-fight and still
+-- shows no icon looks like a bug
+local function AddFrozenHint()
+    if ns.aurasFrozen then
+        GameTooltip:AddLine(L["In combat the game hides buffs from addons: showing the state from before the fight."],
+            0.7, 0.7, 0.7, true)
+    end
+end
+ns.AddFrozenHint = AddFrozenHint -- shared with GroupBars.lua
+
+-- A click on one of OUR targets names the unit the cast goes to - the one
+-- thing ns.NoteOwnCast cannot learn from the cast event itself. Plain
+-- bookkeeping, so it is legal from an insecure PostClick mid-fight.
+function ns.NoteClick(entryKey, unit)
+    if entryKey then
+        ns.pendingClick = { key = entryKey, unit = unit, t = GetTime() }
     end
 end
 
@@ -309,6 +329,8 @@ local function AddClickHints(slot)
         GameTooltip:AddLine(ns.CombatDismissAllowed()
             and L["Right-click: dismiss options"]
             or L["Right-click: dismiss options (out of combat)"], 0.6, 0.9, 0.6)
+    elseif not ns.ClicksEnabled() then
+        -- display-only icons (the WoW Forever default): nothing to promise
     elseif slot.weapon then
         -- US-54: imbues/poisons go onto the weapon, not onto the player
         GameTooltip:AddLine(ns.CombatCastAllowed()
@@ -319,6 +341,7 @@ local function AddClickHints(slot)
             and L["Click: cast it on yourself"]
             or L["Click: cast it on yourself (out of combat)"], 0.6, 0.9, 0.6)
     end
+    AddFrozenHint()
 end
 
 local function CreateIcon(index)
@@ -505,16 +528,33 @@ end
 
 local targets = {} -- [slot index] = secure click target
 
+-- Classic clients act on release. (WoW Forever never gets here: its icons
+-- are display only, see ns.ClicksEnabled.) Shared with GroupBars.lua.
+function ns.RegisterTargetClicks(t)
+    t:RegisterForClicks("AnyUp")
+end
+
+-- back to a blank, click-dead target (out of combat only - protected)
+local function DisarmTarget(t)
+    t.slot, t.entryKey = nil, nil
+    t.armed, t.fallbackSlot = nil, nil
+    t:SetAttribute("type", "spell")
+    t:SetAttribute("spell", nil)
+    t:SetAttribute("macrotext", nil)
+    ns.SetTargetActive(t, false)
+end
+
 local function EnsureTarget(index)
     local t = targets[index]
     if t then return t end
     if InCombatLockdown() then return nil end -- creation is protected
     t = CreateFrame("Button", nil, SecureLayer(), "SecureActionButtonTemplate")
-    t:RegisterForClicks("AnyUp")
+    ns.RegisterTargetClicks(t)
     t:SetAttribute("type", "spell")
     t:SetAttribute("unit", "player") -- always buff MYSELF, not my target
     t:EnableMouse(false)             -- armed and switched on by SyncTargets
     t:SetScript("PostClick", function(self, button)
+        ns.NoteClick(self.entryKey, "player") -- these targets always cast on ME
         if self.slot then HandleIconClick(self.slot, button) end -- foreign ask/menu
     end)
     t:SetScript("OnEnter", function(self)
@@ -580,6 +620,16 @@ end
 -- pass also RESERVES a slot for every buff that is fine right now, armed and
 -- waiting, so it is still clickable if it drops during the next fight.
 local function SyncTargets(visible, shown, inCombat)
+    -- display-only (ns.ClicksEnabled, the WoW Forever default): no targets,
+    -- no reservations, and no slot plan - so AssignSlots packs the icons
+    -- from the first position on every pass, mid-fight included
+    if not ns.ClicksEnabled() then
+        ns.slotPlan = nil
+        if not inCombat then
+            for _, t in pairs(targets) do DisarmTarget(t) end
+        end
+        return
+    end
     local castNow = ns.CastAllowedNow()
     if inCombat then
         -- all that is left to do is stop a target over an empty slot from
@@ -639,7 +689,7 @@ local function SyncTargets(visible, shown, inCombat)
                 t:SetAttribute("type", "spell")
                 t:SetAttribute("macrotext", nil)
                 t:SetAttribute("spell", (not entry.foreign)
-                    and (GetSpellInfo(spellID) or entry.primaryName) or nil)
+                    and (ns.api.GetSpellName(spellID) or entry.primaryName) or nil)
             end
             ns.SetTargetActive(t, t.slot ~= nil)
         end
@@ -647,14 +697,7 @@ local function SyncTargets(visible, shown, inCombat)
     ns.slotPlan = map
     for i = #plan + 1, iconCount do
         local t = targets[i]
-        if t then
-            t.slot, t.entryKey = nil, nil
-            t.armed, t.fallbackSlot = nil, nil
-            t:SetAttribute("type", "spell")
-            t:SetAttribute("spell", nil)
-            t:SetAttribute("macrotext", nil)
-            ns.SetTargetActive(t, false)
-        end
+        if t then DisarmTarget(t) end
     end
 end
 
@@ -676,7 +719,7 @@ function ns.UpdateDisplay(visible)
             slot.provider = v.entry.provider
             slot.foreign = v.foreign or nil
             slot.weapon = v.entry.weapon or nil -- US-54: weapon-slot entry
-            slot.buffName = GetSpellInfo(slot.spellID) or v.entry.primaryName
+            slot.buffName = ns.api.GetSpellName(slot.spellID) or v.entry.primaryName
             slot.buffState = v.state       -- the ask message tells missing
             slot.remaining = v.remaining   -- and still-up-but-expiring apart
             slot.art.tex:SetTexture(v.icon or v.entry.icon)

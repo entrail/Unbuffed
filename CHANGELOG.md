@@ -1,5 +1,75 @@
 # Changelog
 
+## v1.7.0 (2026-11-24)
+
+- New: **WoW Forever** support (client 1.60.1). Forever runs on the
+  modern game engine, where the classic spell, buff and spellbook functions
+  no longer exist; Unbuffed now talks to every client through one small
+  compatibility layer, so Classic Era and TBC behave exactly as before.
+- Forever, in combat: the game hides most buffs from addons for the
+  length of a fight - your own included. Unbuffed keeps the last state it
+  could read and carries it through the fight: countdowns keep ticking, a
+  buff that runs out still raises its icon, weapon imbues and poisons stay
+  fully live, a buff you recast yourself or cast on a party member clears
+  its icon, and a buff that ends EARLY (cancelled, dispelled, used up)
+  raises its icon at once - the game still says which buffs are on you,
+  just not what they are. A buff somebody else casts on you mid-fight
+  only shows once combat ends. The icon tooltip says so while it applies.
+- Forever: buffs are read one by one. The game hides some buffs from
+  addons even out of combat; a single one of those used to make the whole
+  read fail, and Unbuffed then fell back to an old picture - Righteous
+  Fury showed as missing right after a recast, or not at all after it had
+  dropped. Such buffs are now simply skipped.
+- Forever: the "in range" rule no longer throws errors in a group. The
+  game's range check only answers addons with hidden values there, so
+  Unbuffed measures the distance to the party member instead. The error
+  also stopped the whole display from updating, which made icons appear
+  and disappear at random while grouped.
+- Forever: party bars no longer vanish mid-fight. The modern engine
+  reports "the group changed" constantly, and Unbuffed forgot everything
+  it knew about your party members each time - with buffs hidden in
+  combat, their bars then stayed empty until the fight ended. It now only
+  forgets a member when a different player takes that party slot.
+- Forever: icons are **display only** - no click-to-cast there (the
+  game's addon rules on the modern engine make it unreliable). Without
+  clickable icons nothing pins an icon to a fixed slot during a fight, so
+  the icons always pack from the first position, in combat too. Asking for
+  a buff in party chat and the dismiss menu keep working. On Era / TBC
+  icons stay clickable; `/unbuffed clicks off` turns that off there.
+- New: errors are kept in the saved variables (`/unbuffed errors` lists
+  them, `/unbuffed errors clear` empties the list), and `/unbuffed adebug`
+  (or `/unbuffed adebug party1`) shows which buffs the game lets addons
+  read right now, plus range and the party bar for a group member.
+- Forever data, checked against the beta client database: single-target
+  Mark of the Wild, Arcane Intellect, Fortitude and Divine Spirit last an
+  hour, as do all blessings; Blessing of Kings, Divine Spirit and Nature's
+  Grasp are baseline; Omen of Clarity is a passive there and is no longer
+  tracked; Blessing of Sanctuary and Sanctity Aura do not exist; shaman
+  weapon imbues last an hour; Battle Shout lasts 3 minutes; Water Shield is
+  a Restoration talent; Horde paladins and Alliance shamans are real, so
+  neither faction filters the other's class out anymore.
+- Forever: Fear Ward lasts only 3 minutes there and every priest can learn
+  it. It is no longer a buff others "owe" you; priests can still tick it
+  for themselves, but it stays silent until they do.
+- New (all clients): **paladin seals**. One icon covers every seal - any
+  active seal satisfies it, and the icon suggests the seal you used last.
+  Seals only matter while fighting, so by default the reminder is checked
+  in combat only and warns 5 seconds before the seal runs out; both can be
+  changed per buff like everything else. On Era and TBC a judged seal is
+  seen dropping at once. On Forever Judgement no longer consumes the seal,
+  and since the game hides buffs mid-fight there, the 30 seconds are timed
+  from your own cast. Includes the new Seal of Fury on Forever.
+- Fixed (all clients): inside a dungeon, buffs from a class whose player
+  had not zoned in yet were already shown as missing. The game's phase
+  check does not cover "still outside the instance"; Unbuffed now also
+  compares the member's map with yours (floors of the same dungeon count
+  as inside).
+- Fixed (Era): Blessing of Kings was considered available from level 14 and
+  Divine Spirit only from level 40 - the talents come at 20 and 30. Prayer
+  of Shadow Protection was treated as TBC-only although the codex exists on
+  Era. Trueshot Aura and Righteous Fury now start with their real 30 minute
+  duration instead of learning it from the first cast.
+
 ## v1.6.1 (2026-09-14)
 
 - Changed: inside an instance, an incoming buff (one another class casts

@@ -2,8 +2,8 @@
 
 **It shows the buffs you don't have — before you notice they're gone.**
 
-Unbuffed is a buff reminder for WoW Classic Era / Hardcore **and** TBC
-Classic (Anniversary). When a buff is **missing or about to run out**, an
+Unbuffed is a buff reminder for WoW Classic Era / Hardcore, TBC Classic
+(Anniversary) **and** WoW Forever. When a buff is **missing or about to run out**, an
 icon appears on your screen — optionally **bouncing**, because a jumping
 icon is impossible to miss. Buff up, and it disappears. No WeakAuras, no
 setup per spell: Unbuffed already knows your class's buffs.
@@ -11,7 +11,7 @@ setup per spell: Unbuffed already knows your class's buffs.
 It watches in three directions:
 
 - **Your own buffs** — Mark of the Wild, armors, aspects, shouts,
-  auras… every trackable buff of your class, auto-discovered from your
+  auras, seals… every trackable buff of your class, auto-discovered from your
   spellbook. Expiring buffs show the **remaining time counting down**
   inside the icon; click an icon to **cast the buff on yourself** — in
   combat too, unless you turn that off.
@@ -65,11 +65,21 @@ other character to start from.
 ## Data & compatibility
 
 - Runs on **Classic Era 1.15** (including Hardcore and Anniversary
-  realms) and **TBC Classic Anniversary 2.5** from one codebase.
+  realms), **TBC Classic Anniversary 2.5** and **WoW Forever 1.60** from one
+  codebase.
+- On **WoW Forever** the icons are display only (no click-to-cast), so
+  they always pack from the first position, even mid-fight. On Era / TBC
+  `/unbuffed clicks off` turns clicking off.
+- **WoW Forever hides most buffs from addons while you are in combat.**
+  Unbuffed carries the last state it could read through the fight:
+  countdowns keep running, buffs that run out still show up, weapon imbues
+  and poisons stay live, your own recasts are noticed, and a buff that
+  ends early (cancelled, dispelled) shows up at once. A buff somebody else
+  casts on you mid-fight only clears its icon once combat ends.
 - Fully locale-safe by design: buffs are identified by spell ID and
   matched via the client's own localized names — identical behavior on
   every client language.
-- **Clicking works in combat**, because the click targets are real secure
+- **Clicking works in combat** (Classic Era / TBC), because the click targets are real secure
   buttons, armed and parked over their icons *before* the fight — no
   hacks, no taint. They sit in a layer of their own so the icons
   themselves stay unprotected and keep updating mid-fight; the price is
