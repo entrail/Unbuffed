@@ -538,6 +538,36 @@ function api.DescribeWeaponEnchants(slot)
 end
 
 ------------------------------------------------------------------------
+-- major cities
+------------------------------------------------------------------------
+
+-- uiMap ids of the capitals (locale-independent). Era + Forever verified
+-- in the client DB (UiMap, 1.15.9 / 1.60.1.71037): one map each, no
+-- sub-floors. TBC adds Silvermoon, the Exodar and Shattrath (TBC Classic
+-- map ids) - ids that never occur on the other clients are inert there.
+local CAPITAL_MAPS = {
+    [1453] = true, -- Stormwind City
+    [1454] = true, -- Orgrimmar
+    [1455] = true, -- Ironforge
+    [1456] = true, -- Thunder Bluff
+    [1457] = true, -- Darnassus
+    [1458] = true, -- Undercity
+    [1947] = true, -- The Exodar (TBC)
+    [1954] = true, -- Silvermoon City (TBC)
+    [1955] = true, -- Shattrath City (TBC)
+}
+api.CAPITAL_MAPS = CAPITAL_MAPS
+
+-- true while the player stands in a capital; no map API -> false (the
+-- rule then never hides anything)
+function api.InMajorCity()
+    if not (C_Map and C_Map.GetBestMapForUnit) then return false end
+    local mapID = C_Map.GetBestMapForUnit("player")
+    if IsSecret(mapID) then return false end
+    return CAPITAL_MAPS[mapID] or false
+end
+
+------------------------------------------------------------------------
 -- minimap tracking
 ------------------------------------------------------------------------
 

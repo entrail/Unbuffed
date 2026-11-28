@@ -140,3 +140,46 @@ test("general: Well Fed icon never arms a spell click", function()
     end
     assertTrue(shout, "the castable neighbour is armed (the check is live)")
 end)
+
+-- "Not in major cities" (cfg.noCity): an extra AND rule on top of
+-- when/where, by the player's uiMap id
+test("general: 'not in major cities' silences an entry in a capital only", function()
+    local b = boot("WARRIOR", { "Battle Shout" })
+    local cfg = b.ns.GetEntryConfig(6673)
+    assertTrue(visibleKeys(b)[6673] ~= nil, "Battle Shout missing")
+
+    b.m.state.unitMap.player = 1455 -- Ironforge
+    assertTrue(visibleKeys(b)[6673] ~= nil, "rule off: shown in the city too")
+    cfg.noCity = true
+    assertTrue(visibleKeys(b)[6673] == nil, "rule on: quiet in Ironforge")
+    b.m.state.unitMap.player = 1426 -- Dun Morogh
+    assertTrue(visibleKeys(b)[6673] ~= nil, "rule on: back outside the city")
+
+    -- AND with the other rules: instance-only stays quiet outside anyway
+    cfg.where = "instance"
+    assertTrue(visibleKeys(b)[6673] == nil, "where rule still applies")
+end)
+
+test("general: city rule also gates incoming buffs", function()
+    local b = boot("WARRIOR", { "Battle Shout" }, function(m)
+        m.state.spellNames[1243] = "Power Word: Fortitude"
+        m.state.party = { "PRIEST" }
+        m.state.partyLevels = { 60 }
+    end)
+    b.ns.UpdatePartyClasses()
+    local fort = b.ns.GetEntryConfig(1243)
+    fort.track = true
+    local function fortShown()
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 1243 then return true end
+        end
+        return false
+    end
+    fort.where = "any" -- rule out the range gate: only the city rule may decide
+    b.m.state.unitMap.player = 1454 -- Orgrimmar
+    assertTrue(fortShown(), "incoming Fortitude missing, city rule off")
+    fort.noCity = true
+    assertFalse(fortShown(), "incoming buff quiet in a capital")
+    b.m.state.unitMap.player = 1411 -- Durotar
+    assertTrue(fortShown(), "back outside the city")
+end)

@@ -1043,6 +1043,9 @@ local function ProviderReachable(entry)
 end
 
 local function WhereAllows(cfg, entry, unit)
+    -- extra AND rule on top of the where mode (cfg.noCity): quiet while I
+    -- stand in a capital - nobody rebuffs at the auction house
+    if cfg.noCity and ns.api.InMajorCity() then return false end
     local mode = cfg.where or "range"
     if mode == "any" then return true end
     if mode == "instance" then return InInstance() end

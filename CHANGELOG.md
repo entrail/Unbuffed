@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.9.0 (2026-11-28)
+
+- New rule in the "Check when & where" picker: **Major cities** - "Not in
+  major cities" keeps a buff's reminder quiet while you stand in a capital
+  (Stormwind, Ironforge, Darnassus, Orgrimmar, Thunder Bluff, Undercity).
+  It works on top of
+  the when / where rules, for your own buffs, incoming buffs and the party
+  bars, and can be set per buff or for a whole section at once. The
+  button shows it as "nc", e.g. "Always (rng nc)". Off by default.
+
 ## v1.8.0 (2026-11-28)
 
 - New: **Tracking** reminder - an icon when no tracking is running. It

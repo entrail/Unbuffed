@@ -34,8 +34,27 @@ local WHERE_SUFFIX = {
     range = " |cff9ecbff(rng)|r",
 }
 local function NormalizeWhere(v) return v or "range" end
-local function CombatButtonText(combat, where)
-    return (COMBAT_LABEL[combat] or COMBAT_LABEL.always) .. WHERE_SUFFIX[NormalizeWhere(where)]
+-- third layer, ANDed with the other two (cfg.noCity): skip the check while
+-- standing in a capital city
+local CITY_OPTIONS = {
+    { value = false, text = L["Also in major cities"] },
+    { value = true,  text = L["Not in major cities"] },
+}
+local function NormalizeCity(v) return v == true end
+-- the city rule joins the where tag ("(rng nc)") - the button has no room
+-- for a second bracket
+local CITY_TAG = "nc"
+local function CombatButtonText(combat, where, noCity)
+    local label = COMBAT_LABEL[combat] or COMBAT_LABEL.always
+    local suffix = WHERE_SUFFIX[NormalizeWhere(where)]
+    if noCity then
+        if suffix == "" then
+            suffix = " |cff9ecbff(" .. CITY_TAG .. ")|r"
+        else
+            suffix = suffix:gsub("%)|r$", " " .. CITY_TAG .. ")|r")
+        end
+    end
+    return label .. suffix
 end
 local GROW_ORDER = { "RIGHT", "LEFT", "UP", "DOWN" }
 local GROW_LABEL = { RIGHT = L["Right"], LEFT = L["Left"], UP = L["Up"], DOWN = L["Down"] }
@@ -93,10 +112,11 @@ local function ShowBounceMenu(anchor, get, set)
     ShowPickerMenu(anchor, { { options = BOUNCE_OPTIONS, get = get, set = set } })
 end
 
-local function ShowCombatMenu(anchor, getWhen, setWhen, getWhere, setWhere)
+local function ShowCombatMenu(anchor, getWhen, setWhen, getWhere, setWhere, getCity, setCity)
     ShowPickerMenu(anchor, {
         { title = L["Check when"], options = COMBAT_OPTIONS, get = getWhen, set = setWhen },
         { title = L["Check where"], options = WHERE_OPTIONS, get = getWhere, set = setWhere },
+        { title = L["Major cities"], options = CITY_OPTIONS, get = getCity, set = setCity },
     })
 end
 
@@ -240,10 +260,12 @@ local function CreateRow(index)
             function() return ns.GetEntryConfig(row.entry.key).combat or "always" end,
             function(v) ns.GetEntryConfig(row.entry.key).combat = v end,
             function() return NormalizeWhere(ns.GetEntryConfig(row.entry.key).where) end,
-            function(v) ns.GetEntryConfig(row.entry.key).where = v end)
+            function(v) ns.GetEntryConfig(row.entry.key).where = v end,
+            function() return NormalizeCity(ns.GetEntryConfig(row.entry.key).noCity) end,
+            function(v) ns.GetEntryConfig(row.entry.key).noCity = v or nil end)
     end)
     AddTip(row.combat, L["Check when & where"],
-        L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near - or, inside an instance, at least in it with you; group bars: the member; your own buffs on yourself always count)."])
+        L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near - or, inside an instance, at least in it with you; group bars: the member; your own buffs on yourself always count). Major cities: 'not in major cities' (nc) also keeps it quiet while you stand in a capital, on top of the other rules."])
 
     row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
     row.warn:SetSize(34, 20)
@@ -524,7 +546,7 @@ local function FillRow(row, entry, isForeign)
     row.text:SetText(text)
     row.track:SetChecked(ns.IsTracked(entry, cfg))
     row.bounce:SetText(BOUNCE_LABEL[NormalizeBounce(cfg.bounce)])
-    row.combat:SetText(CombatButtonText(cfg.combat, cfg.where))
+    row.combat:SetText(CombatButtonText(cfg.combat, cfg.where, cfg.noCity))
     UpdateWarnBox(row.warn, entry, cfg)
     if row.warnOK then row.warnOK:Hide() end -- recycled row: nothing pending
     -- toggles without a duration can never "expire" - grey the field out
@@ -668,9 +690,15 @@ RefreshWindow = function()
                 h.bounceAll:Show()
                 -- when/where master: shows the section's common rule (or
                 -- "Mixed"); the picker applies the choice to every row
-                local uniW, mixW, uniWh, mixWh
+                local uniW, mixW, uniWh, mixWh, uniC, mixC
                 for _, e in ipairs(item.sectionEntries) do
                     local cfg = ns.GetEntryConfig(e.key)
+                    local c = NormalizeCity(cfg.noCity)
+                    if uniC == nil and not mixC then
+                        uniC = c
+                    elseif uniC ~= c then
+                        mixC = true
+                    end
                     local w = cfg.combat or "always"
                     if uniW == nil and not mixW then
                         uniW = w
@@ -684,7 +712,7 @@ RefreshWindow = function()
                         mixWh = true
                     end
                 end
-                h.combat:SetText((mixW or mixWh) and L["Mixed"] or CombatButtonText(uniW, uniWh))
+                h.combat:SetText((mixW or mixWh or mixC) and L["Mixed"] or CombatButtonText(uniW, uniWh, uniC))
                 h.onCombat = function(anchor)
                     ShowCombatMenu(anchor,
                         function()
@@ -703,6 +731,15 @@ RefreshWindow = function()
                         function(v)
                             for _, e in ipairs(item.sectionEntries) do
                                 ns.GetEntryConfig(e.key).where = v
+                            end
+                        end,
+                        function()
+                            if mixC then return nil end
+                            return uniC
+                        end,
+                        function(v)
+                            for _, e in ipairs(item.sectionEntries) do
+                                ns.GetEntryConfig(e.key).noCity = v or nil
                             end
                         end)
                 end
