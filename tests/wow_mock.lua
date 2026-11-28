@@ -123,6 +123,8 @@ return function()
         items = {},          -- [itemID] = { name=, equipLoc=, ... }
         bags = {},           -- ordered item ids "in bag 0" (poison macro scan)
         weaponEnchants = {}, -- mh/oh = { remainingMs=, charges=, enchantID= }
+        -- minimap tracking list (C_Minimap): { {name=, spellID=, active=}, ... }
+        tracking = {},
     }
     M.__chat = {}         -- SendChatMessage capture: { {msg, channel}, ... }
 
@@ -208,6 +210,15 @@ return function()
         table.insert(M.__chat, { msg = msg, channel = channel })
     end
     M.InCombatLockdown = function() return M.state.combat end
+    M.C_Minimap = {
+        GetNumTrackingTypes = function() return #M.state.tracking end,
+        GetTrackingInfo = function(i)
+            local t = M.state.tracking[i]
+            if not t then return nil end
+            return { name = t.name, texture = 1, active = t.active and true or false,
+                     type = "spell", subType = 0, spellID = t.spellID }
+        end,
+    }
     M.GetTime = function() return M.state.now end
     M.IsInInstance = function()
         if M.state.inInstance then return true, "party" end
@@ -237,7 +248,25 @@ return function()
             return M.state.inInstance and 1581 or 1429
         end,
         GetMapGroupID = function(id) return M.state.mapGroups[id] end,
+        -- map pins: state.unitMapYards[unit] = yards east of the player
+        -- (nil = no position, like an unknown unit); player at 0
+        GetPlayerMapPosition = function(_, unit)
+            local yd = unit == "player" and 0 or (M.state.unitMapYards and M.state.unitMapYards[unit])
+            if yd == nil then return nil end
+            return { x = yd / 1000, y = 0.5 }
+        end,
+        GetWorldPosFromMapPos = function(_, pos)
+            return 0, { x = pos.x * 1000, y = pos.y * 1000 }
+        end,
     }
+    -- UnitPosition: state.unitYards[unit] = yards from the player
+    -- (nil = no answer for that unit)
+    M.UnitPosition = function(unit)
+        if unit == "player" then return 0, 0, 0, 0 end
+        local yd = M.state.unitYards and M.state.unitYards[unit]
+        if yd == nil then return nil end
+        return 0, yd, 0, 0
+    end
 
     M.GetNumSpellTabs = function() return 1 end
     M.GetSpellTabInfo = function() return "Tab", "icon", 0, #M.state.spellbook end

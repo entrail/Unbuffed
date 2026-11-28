@@ -195,6 +195,52 @@ test("secrecy: a secret UnitInRange never throws; distance decides instead", fun
     assertEqual(#b.ns.ComputeVisible(b.m.state.now), 1, "no answer at all -> fail open")
 end)
 
+-- live report 2026-11-26: far members still nagged in the open world -
+-- UnitDistanceSquared gave no answer and the gate failed open
+test("range: no distance answer -> position, map and visibility decide", function()
+    local b = paladin(function(m)
+        m.state.party = { "MAGE", "WARRIOR" }
+    end)
+    b.ns.GetEntryConfig(25780).track = false
+    b.ns.GetEntryConfig(1459).track = true
+    b.ns.GetEntryConfig(1459).where = "range"
+    b.ns.GetEntryConfig(19740).track = true
+    b.ns.GetEntryConfig(19740).where = "range"
+    b.m.UnitDistanceSquared = function() return 0, false end
+    -- Arcane Intellect only (Might is also missing on the paladin's own icons)
+    local function nag()
+        local n = 0
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 1459 then n = n + 1 end
+        end
+        return n
+    end
+    local function bar() return b.ns.ComputeGroupVisible(b.m.state.now)[2] end
+
+    b.m.state.unitYards = { party1 = 60, party2 = 60 }
+    assertEqual(nag(), 0, "UnitPosition: mage at 60 yd -> quiet")
+    assertEqual(#bar().list, 0, "UnitPosition: warrior at 60 yd -> empty bar")
+    b.m.state.unitYards = { party1 = 15, party2 = 15 }
+    assertEqual(nag(), 1, "UnitPosition: mage at 15 yd -> nag")
+    assertEqual(#bar().list, 1, "UnitPosition: warrior at 15 yd -> Might missing")
+
+    b.m.state.unitYards = nil
+    b.m.state.unitMapYards = { party1 = 80 }
+    assertEqual(nag(), 0, "map position: mage at 80 yd -> quiet")
+    b.m.state.unitMapYards = { party1 = 30 }
+    assertEqual(nag(), 1, "map position: mage at 30 yd -> nag")
+
+    b.m.state.unitMapYards = nil
+    b.m.state.unitFar = { party1 = true }
+    assertEqual(nag(), 0, "out of sight -> quiet even with no distance at all")
+    local near, source = b.ns.api.UnitRange("party1")
+    assertEqual(near, false)
+    assertEqual(source, "not visible")
+
+    b.m.state.unitFar = {}
+    assertEqual(nag(), 1, "nothing answers at all -> still fail open")
+end)
+
 test("secrecy: group bars with secret range answers still build", function()
     local b = paladin(function(m)
         m.state.party = { "WARRIOR" }

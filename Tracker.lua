@@ -30,7 +30,7 @@ ns.testModeGroup = false -- preview: group bars (dummy members)
 local function NewCfg(entry)
     return {
         bounce = true, combat = (entry and entry.defaultCombat) or "always",
-        where = "range", warn = nil,
+        where = (entry and entry.defaultWhere) or "range", warn = nil,
     }
 end
 
@@ -226,6 +226,25 @@ function ns.EvaluateWeaponEntry(entry, cfg)
     return "ok", remaining
 end
 
+-- Tracking entry: any active tracking of the entry's lines satisfies it
+-- (matched by spell id or, for the Forever duplicates with other ids, by
+-- the localized name - both from the same client). Remembers the active
+-- line, so a missing icon suggests (and a click casts) the one used last.
+-- No tracking API on this client -> never nag.
+function ns.EvaluateTrackingEntry(entry)
+    local active = ns.api.ActiveTracking()
+    if not active then return "ok", nil, nil end
+    for _, line in ipairs(entry.lines) do
+        local name = GetSpellName(line.id)
+        if active.ids[line.id] or (name and active.names[name])
+            or (active.texture and active.texture == GetSpellIcon(line.id)) then
+            ns.ClassDB().lastActive[entry.key] = line.id
+            return "ok", nil, line.id
+        end
+    end
+    return "missing", nil, nil
+end
+
 -- tests: forget held countdowns (a hold on a swapped weapon is harmless:
 -- no enchant clears it, a fresh enchant takes the recast branch)
 function ns.ResetWeaponHold() weaponHold = {} end
@@ -270,7 +289,13 @@ function ns.BuildEntries()
     ns.bookSpellIDs = bookIDs or {} -- every castable rank's id (ns.NoteOwnCast)
     local entries, byKey, byGroup = {}, {}, {}
 
-    for _, rawLine in ipairs(data) do
+    -- the lines every class can have (tracking, food) come FIRST, so a
+    -- shared group's config key is the same for every class
+    local all = {}
+    for _, line in ipairs(ns.GENERAL_LINES or {}) do all[#all + 1] = line end
+    for _, line in ipairs(data) do all[#all + 1] = line end
+
+    for _, rawLine in ipairs(all) do
         -- the line as THIS client knows it (Forever overrides merged in),
         -- nil when it does not exist here (TBC-only, removed on Forever...)
         local line = ns.ResolveLine(rawLine)
@@ -303,7 +328,12 @@ function ns.BuildEntries()
                     for token in pairs(line.noTargets) do entry.noTargets[token] = true end
                 end
                 if line.talent then entry.talent = true end
-                if line.optIn then entry.optIn = true end
+                if line.tracking then
+                    entry.tracking = true
+                    entry.displayName = TRACKING or ns.L["Tracking"]
+                end
+                if line.consumable then entry.consumable = true end
+                if line.defaultWhere then entry.defaultWhere = line.defaultWhere end
                 if line.defaultCombat then entry.defaultCombat = line.defaultCombat end
                 if line.defaultWarn then entry.defaultWarn = line.defaultWarn end
                 if line.mutexDefault then entry.mutexDefault = true end
@@ -311,8 +341,12 @@ function ns.BuildEntries()
                 if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
                     entry.minLvl = line.lvl
                 end
-                if book[name] then
+                -- food needs no spell: everybody can eat
+                if book[name] or line.consumable then
                     entry.known = true
+                    -- opt-in only when EVERY known member is (a paladin whose
+                    -- only tracking is Sense Undead; Forever's Fear Ward)
+                    if line.optIn then entry.knownOptIn = true else entry.knownPlain = true end
                     if not entry.primaryName or line.upgrade then
                         -- first KNOWN member = display identity (data order
                         -- puts the single-target buff first); upgrade lines
@@ -334,7 +368,10 @@ function ns.BuildEntries()
     -- keep only entries the character can actually cast
     local known = {}
     for _, e in ipairs(entries) do
-        if e.known then known[#known + 1] = e end
+        if e.known then
+            e.optIn = (e.knownOptIn and not e.knownPlain) or nil
+            known[#known + 1] = e
+        end
     end
     ns.entries, ns.entryByKey = known, {}
     for _, e in ipairs(known) do ns.entryByKey[e.key] = e end
@@ -1109,7 +1146,7 @@ local function EvalList(visible, entries, auras, isForeign, weaponOnly)
         local cfg = ns.GetEntryConfig(entry.key)
         local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
             and WhereAllows(cfg, entry)
-            and (entry.weapon or not weaponOnly)
+            and (entry.weapon or entry.tracking or not weaponOnly)
         if isForeign then
             -- armed only while someone of the providing class is in the
             -- party AND high enough level to plausibly know the buff
@@ -1126,6 +1163,9 @@ local function EvalList(visible, entries, auras, isForeign, weaponOnly)
             if entry.weapon then
                 -- temp enchants live on the weapon, not in the aura list
                 state, remaining = ns.EvaluateWeaponEntry(entry, cfg)
+            elseif entry.tracking then
+                -- minimap tracking, not an aura (readable in combat too)
+                state, remaining, activeID = ns.EvaluateTrackingEntry(entry)
             else
                 state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras)
             end
@@ -1407,6 +1447,8 @@ ns.OnLogin(function()
     -- a party member entering/leaving my instance (phase change) flips the
     -- incoming-buff gate; the heartbeat would catch it within a second anyway
     tryRegister("UNIT_PHASE")
+    -- tracking switched on/off (Find Herbs, Track Beasts, ...)
+    tryRegister("MINIMAP_UPDATE_TRACKING")
     -- Forever hides auras for the length of a fight; a successful cast of my
     -- own is the only way to learn that a buff came back (ns.NoteOwnCast).
     -- Era / TBC read auras live, so they skip the (very chatty) event.

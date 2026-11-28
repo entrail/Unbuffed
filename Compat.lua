@@ -335,23 +335,86 @@ end
 -- every refresh while grouped (the "Unbuffed error" chat lines, which also
 -- aborted the refresh and froze the icons). UnitDistanceSquared carries no
 -- secret tag there and is what Blizzard's own raid frames fall back on.
-local RANGE_SQ = 40 * 40
+-- Live Forever report 2026-11-26: members far away in the open world still
+-- nagged - UnitDistanceSquared gave no usable answer either, and failing
+-- open let every member count as near. So several sources are asked in
+-- turn and the first DEFINITE answer wins; failing open is the last resort.
+local RANGE = 40
+local RANGE_SQ = RANGE * RANGE
 
-function api.UnitNearby(unit)
+local function plainNumber(v)
+    return not IsSecret(v) and type(v) == "number"
+end
+
+-- UnitPosition: y, x, z, instanceID - world yards, same instance only
+local function DistanceByPosition(unit)
+    if not UnitPosition then return nil end
+    local ok1, y1, x1, _, i1 = pcall(UnitPosition, "player")
+    local ok2, y2, x2, _, i2 = pcall(UnitPosition, unit)
+    if not (ok1 and ok2) then return nil end
+    if not (plainNumber(y1) and plainNumber(x1) and plainNumber(y2) and plainNumber(x2)) then return nil end
+    if IsSecret(i1) or IsSecret(i2) then return nil end
+    if i1 ~= i2 then return math.huge end
+    local dy, dx = y1 - y2, x1 - x2
+    return math.sqrt(dy * dy + dx * dx)
+end
+
+-- party member map pins: each unit's map position -> world yards
+local function WorldPosOf(unit)
+    local m = C_Map
+    if not (m and m.GetBestMapForUnit and m.GetPlayerMapPosition and m.GetWorldPosFromMapPos) then return nil end
+    local ok, mapID = pcall(m.GetBestMapForUnit, unit)
+    if not ok or not plainNumber(mapID) then return nil end
+    local okP, pos = pcall(m.GetPlayerMapPosition, mapID, unit)
+    if not okP or pos == nil or IsSecret(pos) then return nil end
+    local okW, continent, world = pcall(m.GetWorldPosFromMapPos, mapID, pos)
+    if not okW or world == nil or IsSecret(world) or not plainNumber(continent) then return nil end
+    local x, y = world.x, world.y
+    if not (plainNumber(x) and plainNumber(y)) then return nil end
+    return continent, x, y
+end
+
+local function DistanceByMap(unit)
+    local c1, x1, y1 = WorldPosOf("player")
+    if not c1 then return nil end
+    local c2, x2, y2 = WorldPosOf(unit)
+    if not c2 then return nil end
+    if c1 ~= c2 then return math.huge end
+    local dx, dy = x1 - x2, y1 - y2
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+-- api.UnitRange(unit) -> nearby, source, yards (source/yards for adebug)
+function api.UnitRange(unit)
+    -- out of sight (~100 yd): no aura data either, certainly not near
+    if UnitIsVisible then
+        local ok, vis = pcall(UnitIsVisible, unit)
+        if ok and not IsSecret(vis) and vis == false then
+            return false, "not visible"
+        end
+    end
     if UnitInRange then
-        local inRange, checked = UnitInRange(unit)
-        if not (IsSecret(inRange) or IsSecret(checked)) and checked ~= false then
-            return inRange and true or false
+        local ok, inRange, checked = pcall(UnitInRange, unit)
+        if ok and not (IsSecret(inRange) or IsSecret(checked)) and checked ~= false then
+            return inRange and true or false, "UnitInRange"
         end
     end
     if UnitDistanceSquared then
         local ok, distSq, checked = pcall(UnitDistanceSquared, unit)
         if ok and not (IsSecret(distSq) or IsSecret(checked))
             and checked and type(distSq) == "number" then
-            return distSq <= RANGE_SQ
+            return distSq <= RANGE_SQ, "UnitDistanceSquared", math.sqrt(distSq)
         end
     end
-    return true
+    local yd = DistanceByPosition(unit)
+    if yd then return yd <= RANGE, "UnitPosition", yd end
+    yd = DistanceByMap(unit)
+    if yd then return yd <= RANGE, "map position", yd end
+    return true, "unknown (fail open)"
+end
+
+function api.UnitNearby(unit)
+    return (api.UnitRange(unit))
 end
 
 -- same phase = in my instance (party frame swirl icon); fails open
@@ -472,6 +535,42 @@ function api.DescribeWeaponEnchants(slot)
             tostring(e.hasEnchant), tostring(e.enchantID), tostring(e.timeLeft))
     end
     return #out > 0 and table.concat(out, "; ") or "none"
+end
+
+------------------------------------------------------------------------
+-- minimap tracking
+------------------------------------------------------------------------
+
+-- api.ActiveTracking() -> { ids = {[spellID] = true}, names = {[name] =
+-- true} } of the tracking spells running now, or nil when the client has
+-- no tracking API. Tracking is NOT an aura on these clients. Era 1.15, TBC
+-- 2.5 and Forever all list it through C_Minimap.GetTrackingInfo(i) ->
+-- { name, texture, active, type, subType, spellID } (Blizzard's own
+-- tracking menu, MinimapTracking_Dropdown.lua / API docs of all three
+-- branches); Forever's arguments are only restricted for TAINTED secret
+-- values, the returns are plain. Last resort: the old one-tracking
+-- GetTrackingTexture(), matched by icon (names stay empty).
+function api.ActiveTracking()
+    local M = C_Minimap
+    if M and M.GetNumTrackingTypes and M.GetTrackingInfo then
+        local active = { ids = {}, names = {} }
+        for i = 1, M.GetNumTrackingTypes() or 0 do
+            local info = M.GetTrackingInfo(i)
+            if type(info) == "table" and info.active
+                and not IsSecret(info.name) and not IsSecret(info.spellID) then
+                if info.spellID then active.ids[info.spellID] = true end
+                if info.name then active.names[info.name] = true end
+            end
+        end
+        return active
+    end
+    if GetTrackingTexture then
+        local active = { ids = {}, names = {} }
+        local tex = GetTrackingTexture()
+        if tex then active.texture = tex end
+        return active
+    end
+    return nil
 end
 
 ------------------------------------------------------------------------

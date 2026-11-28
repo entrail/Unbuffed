@@ -79,6 +79,15 @@ ns.BUFF_LINES = {
         { id = 20043, lvl = 46, dur = 0, group = "aspect" },                  -- Aspect of the Wild
         { id = 34074, lvl = 64, dur = 0, group = "aspect", tbc = true },      -- Aspect of the Viper
         { id = 19506, lvl = 30, dur = 1800, talent = true },                                    -- Trueshot Aura (talent)
+        -- tracking: joins the shared "tracking" entry (ns.GENERAL_LINES)
+        { id = 1494,  lvl = 1,  dur = 0, tracking = true, group = "tracking" }, -- Track Beasts
+        { id = 19883, lvl = 10, dur = 0, tracking = true, group = "tracking" }, -- Track Humanoids
+        { id = 19884, lvl = 18, dur = 0, tracking = true, group = "tracking" }, -- Track Undead
+        { id = 19885, lvl = 24, dur = 0, tracking = true, group = "tracking" }, -- Track Hidden
+        { id = 19880, lvl = 26, dur = 0, tracking = true, group = "tracking" }, -- Track Elementals
+        { id = 19878, lvl = 32, dur = 0, tracking = true, group = "tracking" }, -- Track Demons
+        { id = 19882, lvl = 40, dur = 0, tracking = true, group = "tracking" }, -- Track Giants
+        { id = 19879, lvl = 50, dur = 0, tracking = true, group = "tracking" }, -- Track Dragonkin
     },
     MAGE = {
         -- noTargets: classes NOT buffed by default (per-buff right-click
@@ -121,6 +130,8 @@ ns.BUFF_LINES = {
         { id = 20218, lvl = 30, dur = 0, group = "aura", talent = true, forever = false },                    -- Sanctity Aura (talent)
         { id = 32223, lvl = 62, dur = 0, group = "aura", tbc = true },        -- Crusader Aura
         { id = 25780, lvl = 16, dur = 1800 },                                    -- Righteous Fury
+        -- tracking, opt-in on its own (see ns.GENERAL_LINES)
+        { id = 5502,  lvl = 20, dur = 0, tracking = true, group = "tracking", optIn = true }, -- Sense Undead
         -- Seals: ONE entry, any active seal satisfies it; the icon suggests the
         -- seal last used (like aspects and auras). 30 s combat buffs, so a fresh
         -- config only checks them IN COMBAT and warns 5 s before the end.
@@ -198,11 +209,54 @@ ns.BUFF_LINES = {
         { id = 687,   lvl = 1,  dur = 1800, group = "demonarmor", upgrade = true, mutex = "armor", mutexDefault = true }, -- Demon Skin
         { id = 706,   lvl = 20, dur = 1800, group = "demonarmor", upgrade = true, mutex = "armor" }, -- Demon Armor
         { id = 28176, lvl = 62, dur = 1800, mutex = "armor", tbc = true },    -- Fel Armor
+        -- tracking, opt-in on its own (see ns.GENERAL_LINES)
+        { id = 5500,  lvl = 24, dur = 0, tracking = true, group = "tracking", optIn = true }, -- Sense Demons
     },
     WARRIOR = {
         { id = 6673,  lvl = 1,  dur = 120, forever = { dur = 180 } },                                  -- Battle Shout
         { id = 469,   lvl = 68, dur = 120, tbc = true },                      -- Commanding Shout
     },
+}
+
+-- Lines every class can have, merged in front of the class's own lines by
+-- ns.BuildEntries (so the shared groups get the same config key for all).
+--
+-- tracking  true = a minimap TRACKING spell, not an aura: state comes from
+--          ns.api.ActiveTracking() (C_Minimap tracking list, on Era, TBC and
+--          Forever). All tracking lines - professions, the dwarf racial and
+--          the class ones above - share ONE "tracking" entry: the classic
+--          clients run a single tracking at a time, so any active one
+--          satisfies it and the icon suggests the one used last. The usual
+--          spellbook gate makes each line exist only with its profession /
+--          race / class rank (Find Fish: TBC + Forever, from a book item).
+--          A line marked optIn (paladin Sense Undead, warlock Sense Demons)
+--          does not switch the entry on by itself: a character whose only
+--          tracking is one of those starts with it unticked.
+-- consumable true = an aura from an item (food), no spellbook gate, never
+--          cast by a click. Matched by aura NAME like everything else; the
+--          names come from these ids at runtime. Ids from the 1.15.9 client
+--          DB (food item -> triggered aura); "Well Fed" covers most food on
+--          every client, the rest are the differently named food buffs.
+--          "Mana Regeneration" (Nightfin Soup) shares its name with
+--          Mageblood Potion - with that elixir up, the food reminder is
+--          satisfied too (accepted: both are worn together in raids).
+-- defaultWhere  the "check where" rule a fresh config starts with
+ns.GENERAL_LINES = {
+    { id = 2383,  lvl = 1, dur = 0, tracking = true, group = "tracking" }, -- Find Herbs (Herbalism)
+    { id = 2580,  lvl = 1, dur = 0, tracking = true, group = "tracking" }, -- Find Minerals (Mining)
+    { id = 2481,  lvl = 1, dur = 0, tracking = true, group = "tracking" }, -- Find Treasure (Dwarf racial)
+    { id = 43308, lvl = 1, dur = 0, tracking = true, group = "tracking" }, -- Find Fish (TBC / Forever)
+    -- food: checked everywhere by default - Forever's Well Fed also gives
+    -- bonus XP, which matters most while questing (dungeon mob XP is low);
+    -- at max level "instance" may suit better (user, 2026-11-28). Out of
+    -- combat only: nobody can eat mid-fight
+    { id = 19705, lvl = 1, dur = 900, consumable = true, group = "wellfed", defaultCombat = "nocombat" }, -- Well Fed
+    { id = 18192, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Increased Agility (Grilled Squid)
+    { id = 18191, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Increased Stamina (Mightfish)
+    { id = 18193, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Increased Spirit (Hot Smoked Bass)
+    { id = 22730, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Increased Intellect (Runn Tum Tuber)
+    { id = 18194, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Mana Regeneration (Nightfin Soup)
+    { id = 18222, lvl = 1, dur = 600, consumable = true, group = "wellfed" }, -- Health Regeneration (Sunscale Salmon)
 }
 
 -- Default "warn at" threshold (seconds) from a buff's duration (user tiers,

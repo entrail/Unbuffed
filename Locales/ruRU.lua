@@ -148,3 +148,7 @@ L["Sent to party chat when you click an incoming-buff icon."] = "Отправл�
 L["the missing buff's name"] = "название отсутствующего эффекта"
 L["In combat the game hides buffs from addons: showing the state from before the fight."] = "В бою игра скрывает эффекты от модификаций: показано состояние на момент начала боя."
 L["the providing class"] = "класс того, кто его накладывает"
+
+-- Tracking + food entries (Tracker.lua / Window.lua)
+L["Tracking"] = "Отслеживание"
+L["Any active tracking counts; the icon suggests the one you used last."] = "Подходит любое активное отслеживание; значок предлагает то, что вы использовали последним."

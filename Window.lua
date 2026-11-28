@@ -297,7 +297,12 @@ local function CreateRow(index)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             -- weapon entries (US-54) carry a string key ("mh:8017"), the
             -- rank-1 spell id lives in primaryID instead
-            GameTooltip:SetSpellByID(e.weapon and e.primaryID or e.key)
+            -- the tracking entry's key may be a line this character does
+            -- not know (Find Herbs for a non-herbalist hunter)
+            GameTooltip:SetSpellByID((e.weapon or e.tracking) and e.primaryID or e.key)
+            if e.tracking then
+                GameTooltip:AddLine(L["Any active tracking counts; the icon suggests the one you used last."], 0.7, 0.7, 0.7, true)
+            end
             if e.minLvl and e.minLvl > 1 then
                 GameTooltip:AddLine(format(L["Learnable from level %d."], e.minLvl), 0.7, 0.7, 0.7)
             end
@@ -509,7 +514,7 @@ local function FillRow(row, entry, isForeign)
     elseif entry.weapon == "oh" then
         slotTag = format(" |cff9ecbff(%s)|r", INVTYPE_WEAPONOFFHAND or "OH")
     end
-    local text = entry.primaryName .. marker .. slotTag .. DurationHint(entry)
+    local text = (entry.displayName or entry.primaryName) .. marker .. slotTag .. DurationHint(entry)
     if isForeign then
         local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry.provider]
         local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
@@ -1427,6 +1432,9 @@ local function PrintAuraDebug(unit)
             okD and ((ns.api.IsSecret(distSq) or ns.api.IsSecret(dChecked)) and "SECRET"
                 or format("%s yd/%s", type(distSq) == "number" and format("%.0f", math.sqrt(distSq)) or "?",
                     tostring(dChecked))) or "n/a"))
+        local near, source, yards = ns.api.UnitRange(unit)
+        print(format("  range verdict: %s via %s%s", near and "near" or "far", source,
+            yards and (yards == math.huge and " (other continent/instance)" or format(" (%.0f yd)", yards)) or ""))
         local i = tonumber(unit:match("%d"))
         local member = ns.ComputeGroupVisible(GetTime())[i]
         if not member then

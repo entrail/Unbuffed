@@ -329,8 +329,8 @@ local function AddClickHints(slot)
         GameTooltip:AddLine(ns.CombatDismissAllowed()
             and L["Right-click: dismiss options"]
             or L["Right-click: dismiss options (out of combat)"], 0.6, 0.9, 0.6)
-    elseif not ns.ClicksEnabled() then
-        -- display-only icons (the WoW Forever default): nothing to promise
+    elseif not ns.ClicksEnabled() or slot.consumable then
+        -- display-only icons (the WoW Forever default), food: nothing to promise
     elseif slot.weapon then
         -- US-54: imbues/poisons go onto the weapon, not onto the player
         GameTooltip:AddLine(ns.CombatCastAllowed()
@@ -688,7 +688,8 @@ local function SyncTargets(visible, shown, inCombat)
                 local spellID = ns.SuggestSpellID(entry)
                 t:SetAttribute("type", "spell")
                 t:SetAttribute("macrotext", nil)
-                t:SetAttribute("spell", (not entry.foreign)
+                -- food (consumable) has nothing to cast either
+                t:SetAttribute("spell", (not entry.foreign and not entry.consumable)
                     and (ns.api.GetSpellName(spellID) or entry.primaryName) or nil)
             end
             ns.SetTargetActive(t, t.slot ~= nil)
@@ -719,6 +720,7 @@ function ns.UpdateDisplay(visible)
             slot.provider = v.entry.provider
             slot.foreign = v.foreign or nil
             slot.weapon = v.entry.weapon or nil -- US-54: weapon-slot entry
+            slot.consumable = v.entry.consumable or nil -- food: no click
             slot.buffName = ns.api.GetSpellName(slot.spellID) or v.entry.primaryName
             slot.buffState = v.state       -- the ask message tells missing
             slot.remaining = v.remaining   -- and still-up-but-expiring apart

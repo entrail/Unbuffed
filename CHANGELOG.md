@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.8.0 (2026-11-28)
+
+- New: **Tracking** reminder - an icon when no tracking is running. It
+  covers Find Herbs (Herbalism), Find Minerals (Mining), Find Treasure
+  (Dwarves), Find Fish (TBC / Forever) and the hunter tracks (Beasts,
+  Humanoids, Undead, Hidden, Elementals, Demons, Giants, Dragonkin), and
+  only appears if you actually have one of them. The game runs one
+  tracking at a time, so any of them counts; the icon suggests (and a
+  click casts) the one you used last. Paladin Sense Undead and warlock
+  Sense Demons count too, but on their own they start unticked.
+- New: **Well Fed** reminder for every character - "Well Fed" and the
+  food buffs with other names (Grilled Squid, Nightfin Soup, Runn Tum
+  Tuber Surprise, ...). Checked everywhere and out of combat by default
+  (nobody can eat mid-fight); at max level you may prefer "Check where:
+  in instances" in `/unbuffed`.
+- Fixed (Forever): with the default "in range" rule, buffs from party
+  members far away in the open world were reported missing again, and
+  party bars showed members miles away. The game's distance check gives
+  addons no answer there, and Unbuffed then treated everyone as in range.
+  It now also asks the party member's position, so members more than 40
+  yards away are left alone again, and anyone out of sight never counts
+  as nearby. `/unbuffed adebug party1` shows which check decided and the
+  distance.
+
 ## v1.7.0 (2026-11-24)
 
 - New: **WoW Forever** support (client 1.60.1). Forever runs on the

@@ -53,6 +53,7 @@ local SUITE_FILES = {
     "test_data.lua",
     "test_tracker.lua",
     "test_weapons.lua",
+    "test_general.lua",
     "test_click.lua",
     "test_profiles.lua",
     "test_locales.lua",
