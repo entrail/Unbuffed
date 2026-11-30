@@ -125,7 +125,12 @@ return function()
         weaponEnchants = {}, -- mh/oh = { remainingMs=, charges=, enchantID= }
         -- minimap tracking list (C_Minimap): { {name=, spellID=, active=}, ... }
         tracking = {},
+        -- Forever: spells on the spellbook's Professions page (names), slots
+        -- right after the skill-line items, handed out by GetProfessionInfo
+        professionSpells = {},
+        playerSpells = {}, -- [spellID] = true: IsPlayerSpell
     }
+    M.IsPlayerSpell = function(id) return M.state.playerSpells[id] or false end
     M.__chat = {}         -- SendChatMessage capture: { {msg, channel}, ... }
 
     -- fire a frame event through all registered frames, like the client
@@ -411,10 +416,21 @@ return function()
         end
         local function bookItem(i)
             local e = M.state.spellbook[i]
+            if not e and i > #M.state.spellbook then
+                e = M.state.professionSpells[i - #M.state.spellbook]
+            end
             if type(e) == "string" then e = { name = e } end
             if not e then return nil end
             return { name = e.name, itemType = e.itemType, isPassive = e.isPassive,
                 subName = e.subName, spellID = e.spellID or idByName(e.name) }
+        end
+        -- one profession (index 1) owning the professionSpells slots
+        M.GetProfessions = function()
+            if #M.state.professionSpells > 0 then return 1 end
+        end
+        M.GetProfessionInfo = function(index)
+            assert(index == 1, "unknown profession index " .. tostring(index))
+            return "Mining", "icon", 1, 75, #M.state.professionSpells, #M.state.spellbook, 186
         end
         M.C_SpellBook = {
             GetNumSpellBookSkillLines = function() return 1 end,

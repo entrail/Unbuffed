@@ -341,8 +341,11 @@ function ns.BuildEntries()
                 if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
                     entry.minLvl = line.lvl
                 end
-                -- food needs no spell: everybody can eat
-                if book[name] or line.consumable then
+                -- food needs no spell: everybody can eat. Tracking (single
+                -- rank) also counts by exact id: on Forever the profession
+                -- spells are not on the normal book pages
+                if book[name] or line.consumable
+                    or (line.tracking and ns.api.IsPlayerSpell(line.id)) then
                     entry.known = true
                     -- opt-in only when EVERY known member is (a paladin whose
                     -- only tracking is Sense Undead; Forever's Fear Ward)

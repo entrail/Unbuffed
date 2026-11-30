@@ -183,3 +183,33 @@ test("general: city rule also gates incoming buffs", function()
     b.m.state.unitMap.player = 1411 -- Durotar
     assertTrue(fortShown(), "back outside the city")
 end)
+
+-- Forever (Retail engine): profession spells are NOT in any skill line,
+-- they sit on the spellbook's Professions page. A warlock has no class
+-- tracking before Sense Demons (24), so the profession alone must build
+-- the entry (user report 2026-11-30: warlock miner saw no tracking row).
+test("general: Forever - profession tracking from the Professions page alone", function()
+    local b = T.boot(function(m)
+        m.UseForeverAPI()
+        m.state.class = "WARLOCK"
+        m.state.spellNames = NAMES
+        m.state.spellbook = { "Battle Shout" } -- stand-in class spell
+        m.state.professionSpells = { "Find Minerals" }
+    end)
+    local e = trackingEntry(b)
+    assertTrue(e ~= nil, "miner warlock gets the tracking entry")
+    assertEqual(e.primaryName, "Find Minerals")
+    assertEqual(b.ns.bookSlots["Find Minerals"], 2, "slot after the skill-line items")
+    assertFalse(e.optIn, "a profession switches it on by default")
+end)
+
+test("general: tracking line known by exact spell id when the book has no slot", function()
+    local b = boot("WARLOCK", { "Battle Shout" }, function(m)
+        m.state.playerSpells[2580] = true -- Find Minerals, e.g. no profession API
+    end)
+    local e = trackingEntry(b)
+    assertTrue(e ~= nil, "IsPlayerSpell gate")
+    assertEqual(e.primaryName, "Find Minerals")
+    local w = boot("WARLOCK", { "Battle Shout" })
+    assertTrue(trackingEntry(w) == nil, "no profession: still no entry")
+end)

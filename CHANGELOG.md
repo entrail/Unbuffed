@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.9.1 (2026-11-30)
+
+- WoW Forever: the tracking reminder now also appears for characters
+  whose only tracking comes from a profession (Find Minerals, Find Herbs),
+  e.g. a warlock miner. Forever keeps profession spells on the
+  spellbook's Professions page, which Unbuffed did not read; hunters and
+  paladins only got the entry through their class tracking.
+
 ## v1.9.0 (2026-11-28)
 
 - New rule in the "Check when & where" picker: **Major cities** - "Not in

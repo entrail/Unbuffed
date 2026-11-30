@@ -126,25 +126,44 @@ elseif C_SpellBook and C_SpellBook.GetNumSpellBookSkillLines then
     function api.SpellbookNames()
         local names, ids = {}, {}
         local bank, typeSpell = Bank(), TypeSpell()
+        local function addSlot(i)
+            local item = C_SpellBook.GetSpellBookItemInfo(i, bank)
+            -- the Retail book also lists FUTURE spells (not learned
+            -- yet) and flyouts - only a real, castable spell counts
+            -- as known. Passives are never a buff to maintain (Omen
+            -- of Clarity became one on Forever).
+            if item and item.itemType == typeSpell
+                and not item.isPassive and not item.isOffSpec then
+                local name = C_SpellBook.GetSpellBookItemName(i, bank) or item.name
+                if name then
+                    names[name] = i
+                    if item.spellID then ids[item.spellID] = true end
+                end
+            end
+        end
         for lineIndex = 1, C_SpellBook.GetNumSpellBookSkillLines() do
             local line = C_SpellBook.GetSpellBookSkillLineInfo(lineIndex)
             -- off-spec tabs and hidden lines are a Retail concept; skip
             -- them defensively should Forever ever grow them
             if line and not line.shouldHide and (line.offSpecID or 0) == 0 then
                 local offset, count = line.itemIndexOffset or 0, line.numSpellBookItems or 0
-                for i = offset + 1, offset + count do
-                    local item = C_SpellBook.GetSpellBookItemInfo(i, bank)
-                    -- the Retail book also lists FUTURE spells (not learned
-                    -- yet) and flyouts - only a real, castable spell counts
-                    -- as known. Passives are never a buff to maintain (Omen
-                    -- of Clarity became one on Forever).
-                    if item and item.itemType == typeSpell
-                        and not item.isPassive and not item.isOffSpec then
-                        local name = C_SpellBook.GetSpellBookItemName(i, bank) or item.name
-                        if name then
-                            names[name] = i
-                            if item.spellID then ids[item.spellID] = true end
-                        end
+                for i = offset + 1, offset + count do addSlot(i) end
+            end
+        end
+        -- Profession spells (Find Minerals, Find Herbs, Smelting, ...) are
+        -- NOT in any skill line on the Retail engine: they sit on the
+        -- spellbook's Professions page, whose slots GetProfessionInfo hands
+        -- out (numSpells/spelloffset per profession). Without this a
+        -- Forever character only got the tracking entry through a CLASS
+        -- tracking (hunter, paladin) - a warlock miner got none.
+        if GetProfessions and GetProfessionInfo then
+            local p1, p2, p3, p4, p5, p6 = GetProfessions()
+            for _, prof in ipairs({ p1 or false, p2 or false, p3 or false,
+                p4 or false, p5 or false, p6 or false }) do
+                if prof then
+                    local ok, _, _, _, _, numSpells, offset = pcall(GetProfessionInfo, prof)
+                    if ok and type(numSpells) == "number" and type(offset) == "number" then
+                        for i = offset + 1, offset + numSpells do addSlot(i) end
                     end
                 end
             end
@@ -162,6 +181,20 @@ else
     -- of failing to load
     function api.SpellbookNames() return {}, {} end
     function api.SetSpellBookTooltip() return false end
+end
+
+-- api.IsPlayerSpell(spellID) -> does the player know this exact spell ID?
+-- Only for single-rank lines (minimap tracking): the name-based book gate
+-- stays the rule for ranked buffs. Second gate for tracking because the
+-- Retail engine keeps profession spells off the normal book pages (see
+-- SpellbookNames). IsPlayerSpell exists on Era, TBC and Forever;
+-- C_SpellBook.IsSpellKnown is the fallback. Resolved per call.
+function api.IsPlayerSpell(spellID)
+    if IsPlayerSpell then return IsPlayerSpell(spellID) and true or false end
+    if C_SpellBook and C_SpellBook.IsSpellKnown then
+        return C_SpellBook.IsSpellKnown(spellID) and true or false
+    end
+    return false
 end
 
 ------------------------------------------------------------------------
