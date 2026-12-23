@@ -84,3 +84,23 @@ test("DefaultWarn follows the duration tiers", function()
     assertEqual(warn(0), 0, "toggle aura never expires")
     assertEqual(warn(nil), 0, "nil duration")
 end)
+
+test("BuffRanks: every buff others cast has a rank chain on every flavor", function()
+    local b = T.boot()
+    for _, flavor in ipairs({ "Vanilla", "TBC", "Forever" }) do
+        local data = b.ns.BUFF_RANKS[flavor]
+        assertTrue(type(data) == "table", flavor .. " missing")
+        for _, class in ipairs(CLASSES) do
+            for _, line in ipairs(b.ns.BUFF_LINES[class]) do
+                if line.others then
+                    local chain = data[line.id]
+                    local where = flavor .. " " .. line.id
+                    assertTrue(type(chain) == "table" and chain[1][1] == line.id, where .. ": no chain")
+                    for i = 2, #chain do
+                        assertTrue(chain[i][2] >= chain[i - 1][2], where .. ": levels not ascending")
+                    end
+                end
+            end
+        end
+    end
+end)

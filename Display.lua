@@ -152,10 +152,12 @@ local function HandleIconClick(slot, button)
     -- missing click asks for the gone ones, an expiring click warns about
     -- the ones still ticking down ({time} = the clicked icon's countdown)
     local state = slot.buffState == "expiring" and "expiring" or "missing"
-    local names = ns.CollectMissingForProvider(entry.provider, nil, state)
-    if #names == 0 then names = { slot.buffName } end
-    SendChatMessage(ns.BuildAskMessage(entry, table.concat(names, ", "),
-        state, slot.remaining), "PARTY")
+    local names, links = ns.CollectMissingForProvider(entry.provider, nil, state)
+    if #names == 0 then
+        names = { slot.buffName }
+        links = { ns.api.GetSpellLink(ns.AskLinkSpellID(entry, slot.spellID)) or slot.buffName }
+    end
+    SendChatMessage(ns.BuildAskText(entry, names, links, state, slot.remaining), "PARTY")
 end
 
 -- OnUpdate-driven bounce: |sin| gives the classic ball-bounce arc and,
@@ -700,6 +702,24 @@ local function SyncTargets(visible, shown, inCombat)
         local t = targets[i]
         if t then DisarmTarget(t) end
     end
+end
+
+-- /unbuffed adebug: what is actually on screen
+function ns.DescribeIcons()
+    local out = {}
+    if not container then return { "display: no container yet" } end
+    out[1] = string.format("display: container shown=%s visible=%s points=%s alpha=%s inCombatLockdown=%s",
+        tostring((container:IsShown())), tostring((container:IsVisible())), tostring((container:GetNumPoints())),
+        tostring((container:GetAlpha())), tostring(InCombatLockdown() and true or false))
+    for i = 1, iconCount do
+        local s = icons[i]
+        if s:IsShown() then
+            out[#out + 1] = string.format("  icon %d: %s shown=%s visible=%s points=%s", i,
+                tostring(s.buffName or s.entryKey), tostring((s:IsShown())), tostring((s:IsVisible())),
+                tostring((s:GetNumPoints())))
+        end
+    end
+    return out
 end
 
 -- visible: ordered list from Tracker.ComputeVisible()

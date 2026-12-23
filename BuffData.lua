@@ -56,6 +56,14 @@ local _, ns = ...
 --          whole line on Forever. Values verified against the Forever
 --          client DB (tools/ForeverSpellData, build 1.60.1.69913).
 --   foreverOnly true = the line exists on Forever only
+--   tankOnly  default of the per-buff "Tanks" rule (cfg.tankOnly):
+--          "instance" / "always" = while my group has a member with the
+--          TANK role (inside an instance / anywhere), the buff is only
+--          wanted on tanks (Thorns). No group / no tank -> no effect.
+--   noRoles  group roles that get nothing from the buff, e.g.
+--          { HEALER = true } on Might (holy paladin, resto druid/shaman -
+--          classes the noTargets list cannot exclude). Gates my party
+--          bars, my own copy and incoming buffs; no role set -> no effect.
 --   optIn  true = never tracked by default, like a non-default mutex member
 --          (Forever's 3 min Fear Ward: a utility cast, not a maintenance buff)
 
@@ -66,7 +74,7 @@ ns.BUFF_LINES = {
     DRUID = {
         { id = 1126,  lvl = 1,   dur = 1800, others = true, group = "motw", forever = { dur = 3600 } },  -- Mark of the Wild
         { id = 21849, lvl = 50, dur = 3600, others = true, group = "motw" },  -- Gift of the Wild
-        { id = 467,   lvl = 6,  dur = 600,  others = true },                  -- Thorns
+        { id = 467,   lvl = 6,  dur = 600,  others = true, tankOnly = "instance" }, -- Thorns
         { id = 16864, lvl = 20, dur = 600, talent = true, forever = false },                                  -- Omen of Clarity (talent)
         { id = 16689, lvl = 10, dur = 45, talent = true, forever = { talent = false } },                                   -- Nature's Grasp (talent)
     },
@@ -109,8 +117,8 @@ ns.BUFF_LINES = {
         -- pool "blessing": ONE blessing per paladin on a target; only as
         -- many "missing" icons show as there are (unconsumed) paladins,
         -- picked by the user's priority order (window rank tag)
-        { id = 19740, lvl = 4, dur = 300, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, forever = { dur = 3600 } },  -- Blessing of Might
-        { id = 25782, lvl = 52, dur = 900, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, forever = { dur = 3600 } },  -- Greater Blessing of Might
+        { id = 19740, lvl = 4, dur = 300, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, noRoles = { HEALER = true }, forever = { dur = 3600 } },  -- Blessing of Might
+        { id = 25782, lvl = 52, dur = 900, others = true, group = "might", pool = "blessing", noTargets = { MAGE = true, PRIEST = true, WARLOCK = true }, noRoles = { HEALER = true }, forever = { dur = 3600 } },  -- Greater Blessing of Might
         { id = 19742, lvl = 14, dur = 300, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true }, forever = { dur = 3600 } }, -- Blessing of Wisdom
         { id = 25894, lvl = 54, dur = 900, others = true, group = "wisdom", pool = "blessing", noTargets = { WARRIOR = true, ROGUE = true }, forever = { dur = 3600 } }, -- Greater Blessing of Wisdom
         { id = 20217, lvl = 20, dur = 300, others = true, group = "kings", pool = "blessing", talent = true, forever = { dur = 3600, talent = false } },  -- Blessing of Kings (talent)

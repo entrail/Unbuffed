@@ -12,6 +12,7 @@ local format = string.format
 -- notes above ns.SecureLayer in Display.lua for why.
 
 local bars = {} -- [i] = bar frame
+ns.groupBarFrames = bars -- tests read icon state
 local dummyFrames = {} -- [i] = fake party frame for solo positioning
 
 -- Dummy party frames: stand-ins at the default party-frame spot so bars
@@ -239,6 +240,10 @@ local function CreateBarIcon(bar, index)
     slot:SetScript("OnEnter", function(self)
         if self.spellID then
             ns.SetBuffTooltip(self, self.spellID)
+            if self.outOfRange then
+                -- Blizzard's own localized "Out of range." error string
+                GameTooltip:AddLine(ERR_SPELL_OUT_OF_RANGE or "Out of range.", 1, 0.3, 0.3)
+            end
             if ns.ClicksEnabled() then -- display-only icons promise nothing
                 GameTooltip:AddLine(format(ns.CombatCastAllowed()
                     and L["Click: cast it on %s"]
@@ -562,6 +567,15 @@ function ns.UpdateGroupBars(members)
                         slot.spellID = v.spellID or v.entry.key
                         slot.memberName = data.name
                         slot.art.tex:SetTexture(v.icon or v.entry.icon)
+                        -- red like an action button whose target is out of
+                        -- reach (refreshed by the 1 s tracker tick)
+                        slot.outOfRange = (not data.dummy and data.unit
+                            and ns.api.OutOfCastRange(slot.spellID, data.unit)) or false
+                        if slot.outOfRange then
+                            slot.art.tex:SetVertexColor(0.8, 0.1, 0.1)
+                        else
+                            slot.art.tex:SetVertexColor(1, 1, 1)
+                        end
                         slot.art.time:SetFont(STANDARD_TEXT_FONT, math.max(9, size * 0.4), "OUTLINE")
                         if v.state == "expiring" and v.remaining then
                             slot.art.time:SetText(ns.FormatRemaining(v.remaining))

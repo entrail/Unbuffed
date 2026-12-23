@@ -333,6 +333,11 @@ function ns.BuildEntries()
                     entry.displayName = TRACKING or ns.L["Tracking"]
                 end
                 if line.consumable then entry.consumable = true end
+                if line.tankOnly then entry.tankOnly = line.tankOnly end
+                if line.noRoles then
+                    entry.noRoles = entry.noRoles or {}
+                    for role in pairs(line.noRoles) do entry.noRoles[role] = true end
+                end
                 if line.defaultWhere then entry.defaultWhere = line.defaultWhere end
                 if line.defaultCombat then entry.defaultCombat = line.defaultCombat end
                 if line.defaultWarn then entry.defaultWarn = line.defaultWarn end
@@ -476,6 +481,17 @@ function ns.BuildForeignEntries()
                         entry.idByName[name] = line.id
                         entry.lines[#entry.lines + 1] = line
                         if line.talent then entry.talent = true end
+                        if line.tankOnly then entry.tankOnly = line.tankOnly end
+                        -- the data defaults of who gets nothing from it
+                        -- (class + role) hold for ME as the receiver too
+                        if line.noTargets then
+                            entry.noTargets = entry.noTargets or {}
+                            for token in pairs(line.noTargets) do entry.noTargets[token] = true end
+                        end
+                        if line.noRoles then
+                            entry.noRoles = entry.noRoles or {}
+                            for role in pairs(line.noRoles) do entry.noRoles[role] = true end
+                        end
                         -- lowest member line level = when the provider can
                         -- first deliver SOMETHING of this entry
                         if line.lvl and (not entry.minLvl or line.lvl < entry.minLvl) then
@@ -670,15 +686,88 @@ end
 -- order - so ONE click can ask for everything that class owes you. The
 -- optional state filter keeps a bundle honest: an expiring click must not
 -- claim buffs "missing" that are merely running out, and vice versa.
+------------------------------------------------------------------------
+-- rank of a linked buff
+------------------------------------------------------------------------
+
+-- A spell link always names ONE rank - the tooltip shows that rank's
+-- numbers, there is no rank-free link. So the ask links the rank the
+-- member we ask can actually put on me: the highest one learnable at
+-- THEIR level (BuffRanks.lua, trainer data; whether they trained it is not
+-- inspectable), and never one more than 10 levels above mine - higher
+-- ranks cannot be cast on a target that low.
+local TARGET_RANK_SLACK = 10
+
+local rankFlavor, rankOf -- rankOf[any rank id] = rank-1 id of its chain
+local function RankTable()
+    local flavor = ns.isForever and "Forever" or (ns.isTBC and "TBC") or "Vanilla"
+    local data = ns.BUFF_RANKS and ns.BUFF_RANKS[flavor]
+    if not data then return nil end
+    if rankFlavor ~= flavor then
+        rankFlavor, rankOf = flavor, {}
+        for root, chain in pairs(data) do
+            for _, r in ipairs(chain) do rankOf[r[1]] = root end
+        end
+    end
+    return data
+end
+
+local function PlainLevel(unit)
+    if not (unit and UnitLevel) then return nil end
+    local lvl = UnitLevel(unit)
+    if ns.api.IsSecret(lvl) or type(lvl) ~= "number" or lvl <= 0 then return nil end
+    return lvl
+end
+
+-- highest rank of spellID's chain within both caps; nil = none fits /
+-- not a known chain
+local function BestRank(data, spellID, casterLvl, targetLvl)
+    local chain = data[rankOf[spellID] or spellID]
+    if not chain then return nil end
+    local best
+    for _, r in ipairs(chain) do
+        local lvl = r[2]
+        if (not casterLvl or lvl <= casterLvl)
+            and (not targetLvl or lvl <= targetLvl + TARGET_RANK_SLACK) then
+            best = r[1]
+        end
+    end
+    return best
+end
+
+-- the spell id to LINK for an entry when asking its provider class.
+-- spellID = the icon's suggestion (Arcane Brilliance when that was last
+-- seen); when that line is out of reach for the asked member, the entry's
+-- other lines are tried in data order (a level 40 mage: Arcane Intellect).
+function ns.AskLinkSpellID(entry, spellID)
+    local data = RankTable()
+    if not data then return spellID end
+    local casterLvl = PlainLevel(ns.ResolveAskUnit(entry))
+        or ((ns.partyClassLevel or {})[entry.provider])
+    if casterLvl and casterLvl <= 0 then casterLvl = nil end
+    local targetLvl = PlainLevel("player")
+    local best = BestRank(data, spellID, casterLvl, targetLvl)
+    if best then return best end
+    for _, line in ipairs(entry.lines or {}) do
+        best = BestRank(data, line.id, casterLvl, targetLvl)
+        if best then return best end
+    end
+    return spellID
+end
+
+-- -> names (plain, my locale), links (spell link per name; the plain name
+-- where the client gives no link) - same length, same order
 function ns.CollectMissingForProvider(provider, now, state)
-    local names = {}
+    local names, links = {}, {}
     for _, v in ipairs(ns.ComputeVisible(now or GetTime())) do
         if v.foreign and v.entry.provider == provider
             and (not state or v.state == state) then
-            names[#names + 1] = GetSpellName(v.spellID) or v.entry.primaryName
+            local name = GetSpellName(v.spellID) or v.entry.primaryName
+            names[#names + 1] = name
+            links[#links + 1] = ns.api.GetSpellLink(ns.AskLinkSpellID(v.entry, v.spellID)) or name
         end
     end
-    return names
+    return names, links
 end
 
 -- chat-friendly time for the {time} tag ("2m 30s"); units go through L so
@@ -704,7 +793,8 @@ function ns.BuildAskMessage(entry, buffName, state, remaining)
     end
     local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
         or entry.provider or ""
-    local msg = template:gsub("{buff}", buffName):gsub("{spell}", buffName):gsub("{class}", cname)
+    local buffRepl = buffName:gsub("%%", "%%%%") -- literal in a gsub replacement
+    local msg = template:gsub("{buff}", buffRepl):gsub("{spell}", buffRepl):gsub("{class}", cname)
     if msg:find("{time}", 1, true) then
         if expiring and remaining then
             msg = msg:gsub("{time}", AskTime(remaining))
@@ -718,6 +808,20 @@ function ns.BuildAskMessage(entry, buffName, state, remaining)
         msg = msg:gsub("{player}", pname)
     end
     return msg
+end
+
+-- the party ask as sent: {buff} becomes clickable spell links (the reader
+-- gets the tooltip in their own client language - plain chat text cannot
+-- be translated on the receiving end). A chat line holds 255 bytes and a
+-- link costs ~30 extra, so a bundle too long for links falls back to the
+-- plain names rather than being cut off mid-link.
+local CHAT_MAX = 255
+function ns.BuildAskText(entry, names, links, state, remaining)
+    if links and #links == #names and #links > 0 then
+        local msg = ns.BuildAskMessage(entry, table.concat(links, ", "), state, remaining)
+        if #msg <= CHAT_MAX then return msg end
+    end
+    return ns.BuildAskMessage(entry, table.concat(names, ", "), state, remaining)
 end
 
 ------------------------------------------------------------------------
@@ -825,6 +929,12 @@ function ns.ScanUnitAuras(unit, now)
             local old = FindCached(cached, rec.name, rec.instanceID)
             if old then aura.duration, aura.expires = old.duration, old.expires end
         end
+        if not aura.sourceName and rec.instanceID and cached then
+            -- caster hidden now, known before for this very instance
+            -- (Forever mid-fight): who cast a running buff cannot change
+            local old = cached[rec.name]
+            if old and old.instanceID == rec.instanceID then aura.sourceName = old.sourceName end
+        end
         Put(fresh, rec.name, aura)
     end
     local prevIDs = lastIDs[unit]
@@ -888,6 +998,80 @@ end
 -- tests: drop every snapshot
 function ns.ResetAuraCache() auraCache, lastIDs, cacheOwner = {}, {}, {} end
 
+-- Forever mid-fight: UNIT_AURA's updateInfo names the instance ids that
+-- were REMOVED. When the full id list (GetUnitAuraInstanceIDs) comes back
+-- secret, this is the only way to learn that a buff was right-clicked off
+-- or dispelled before the fight ends (live 2026-12-14: Kings cancelled in
+-- combat never showed up as missing). Every read is guarded - any secret
+-- field and the event is simply ignored.
+local function SafeField(t, k)
+    if type(t) ~= "table" or ns.api.IsSecret(t) then return nil end
+    local ok, v = pcall(function() return t[k] end)
+    if not ok or ns.api.IsSecret(v) then return nil end
+    return v
+end
+
+-- /unbuffed cdebug, mid-fight: what the aura event hands out
+local function DescribeUpdateInfo(info)
+    if info == nil then return "no payload" end
+    if ns.api.IsSecret(info) then return "payload SECRET" end
+    if type(info) ~= "table" then return "payload " .. type(info) end
+    local ok, removed = pcall(function() return info.removedAuraInstanceIDs end)
+    if not ok then return "payload unreadable (secret table)" end
+    local full = SafeField(info, "isFullUpdate")
+    local r
+    if removed == nil then r = "none"
+    elseif ns.api.IsSecret(removed) then r = "SECRET"
+    elseif type(removed) ~= "table" then r = type(removed)
+    else
+        local parts = {}
+        for i = 1, 64 do
+            local okI, id = pcall(function() return removed[i] end)
+            if not okI then parts[#parts + 1] = "?" break end
+            if id == nil then break end
+            parts[#parts + 1] = ns.api.IsSecret(id) and "SECRET" or tostring(id)
+        end
+        r = "{" .. table.concat(parts, ",") .. "}"
+    end
+    return string.format("fullUpdate=%s removed=%s", tostring(full), r)
+end
+
+function ns.NoteAurasRemoved(unit, updateInfo)
+    if unit == "player" and ns.db and ns.db.castDebug and ns.inCombat then
+        -- only events that remove something (or hide whether they do):
+        -- every hit taken fires UNIT_AURA, most of them add nothing to learn
+        local d = DescribeUpdateInfo(updateInfo)
+        if not d:find("removed=none", 1, true) and d ~= "no payload" then
+            ns.DebugLog("aura event player: " .. d)
+        end
+    end
+    local cached = auraCache[unit]
+    if not cached then return false end
+    local removed = SafeField(updateInfo, "removedAuraInstanceIDs")
+    if type(removed) ~= "table" then return false end
+    local gone = {}
+    for i = 1, 64 do
+        local id = SafeField(removed, i)
+        if id == nil then break end
+        gone[id] = true
+    end
+    local changed = false
+    for name, a in pairs(cached) do
+        if a.instanceID and gone[a.instanceID] then
+            cached[name] = nil
+            changed = true
+            if ns.db and ns.db.castDebug and ns.api.AurasSecret() then
+                ns.DebugLog(string.format("%s removed from %s (aura event)", name, unit))
+            end
+        end
+    end
+    -- the previous id set must forget them too, or the next scan's
+    -- "new unknown instance" check would misread the removal
+    local prev = lastIDs[unit]
+    if prev then for id in pairs(gone) do prev[id] = nil end end
+    return changed
+end
+
 -- Forever, mid-fight: my own successful casts are the one aura change that
 -- can still be known. A self-only buff lands on me by definition; a buff
 -- castable on others needs its target named - by one of OUR click targets
@@ -910,21 +1094,99 @@ local CLICK_WINDOW = 3 -- seconds between the click / send and the cast succeedi
 -- hand these out as secret values, the target simply stays unknown.
 local lastSent
 
+-- group unit ("player" / "partyN") behind a unit token, false = somebody
+-- outside my group, nil = cannot tell (no such unit / hidden GUID)
+local function GroupUnitOf(token)
+    local guid = ns.api.UnitGUIDSafe(token)
+    if not guid then return nil end
+    if guid == ns.api.UnitGUIDSafe("player") then return "player" end
+    for i = 1, 4 do
+        local u = "party" .. i
+        if UnitExists(u) and ns.api.UnitGUIDSafe(u) == guid then return u end
+    end
+    return false
+end
+
+-- true / false, nil = cannot tell
+local function Assistable(token)
+    if not (UnitExists and UnitCanAssist) then return nil end
+    local exists = UnitExists(token)
+    if ns.api.IsSecret(exists) then return nil end
+    if not exists then return false end
+    local ok = UnitCanAssist("player", token)
+    if ns.api.IsSecret(ok) then return nil end
+    return ok and true or false
+end
+
+-- Where a helpful cast lands when the send event hides its target (Forever
+-- marks that name ConditionalSecret - in combat it comes out secret, so
+-- rebuffing a castable-on-others buff mid-fight cleared nothing; live
+-- report 2026-12-02). Mirrors the client's own choice: a friendly target
+-- gets it, no / a hostile target means auto self-cast. A friendly
+-- mouseover that points elsewhere might have been a @mouseover macro -
+-- ambiguous, so unknown. Returns "player" / "partyN" or nil.
+-- second return: why it is unknown (for /unbuffed cdebug)
+function ns.ImplicitCastTarget()
+    local dest
+    local t = Assistable("target")
+    if t == nil then return nil, "target unreadable" end
+    if t then
+        dest = GroupUnitOf("target")
+        if not dest then return nil, "friendly target outside my group (or unreadable)" end
+    else
+        dest = "player"
+    end
+    local mo = Assistable("mouseover")
+    if mo == nil then return nil, "mouseover unreadable" end
+    if mo and GroupUnitOf("mouseover") ~= dest then
+        return nil, "friendly mouseover differs from " .. dest
+    end
+    return dest
+end
+
+-- what the last send event told (for /unbuffed cdebug)
+local sentNote = "no send event seen"
+
 function ns.NoteCastSent(targetName, spellID, now)
     lastSent = nil
-    if ns.api.IsSecret(targetName) or ns.api.IsSecret(spellID) then return end
-    if type(targetName) ~= "string" or targetName == "" then return end
+    if ns.api.IsSecret(spellID) then
+        sentNote = "send event: spell id hidden"
+        return
+    end
+    if ns.api.IsSecret(targetName) or type(targetName) ~= "string" or targetName == "" then
+        local unit, why = ns.ImplicitCastTarget()
+        if unit then lastSent = { unit = unit, spellID = spellID, t = now } end
+        sentNote = string.format("send event %s: target name %s -> implicit %s",
+            tostring(spellID), ns.api.IsSecret(targetName) and "hidden" or "empty",
+            unit or ("unknown, " .. tostring(why)))
+        return
+    end
     lastSent = { target = targetName, spellID = spellID, t = now }
+    sentNote = string.format("send event %s: target %s", tostring(spellID), targetName)
 end
 
 -- unit token ("player" / "partyN") my last sent cast of this spell went to
 local function SentTargetUnit(spellID, now)
     local sent = lastSent
     if not (sent and sent.spellID == spellID and (now - sent.t) <= CLICK_WINDOW) then return nil end
+    if sent.unit then return sent.unit end
+    -- the send event may carry the realm: "Name-Realm" on classic clients,
+    -- "Name Realm" (SPACE) on Forever - live cdebug 2026-12-14: a self-cast
+    -- of Kings came in as "Mirari Duskstrider" and matched nobody. Character
+    -- names hold neither spaces nor hyphens, so the first word is the name.
+    local tName, tRealm = sent.target:match("^([^%s%-]+)[%s%-]+(.+)$")
+    tName = tName or sent.target
+    local function realmKey(r) return (r:gsub("[%s%-']", "")):lower() end
+    local myRealm = GetRealmName and GetRealmName()
+    if ns.api.IsSecret(myRealm) or type(myRealm) ~= "string" then myRealm = nil end
     local function isUnit(unit)
         local name, realm = ns.api.UnitNameSafe(unit)
-        if not name then return false end
-        return sent.target == name or (realm and realm ~= "" and sent.target == name .. "-" .. realm)
+        if not name or name ~= tName then return false end
+        if not tRealm then return true end
+        -- no realm from UnitName = my own realm
+        realm = (realm and realm ~= "") and realm or myRealm
+        if not realm then return true end
+        return realmKey(tRealm) == realmKey(realm)
     end
     if isUnit("player") then return "player" end
     for i = 1, 4 do
@@ -933,28 +1195,41 @@ local function SentTargetUnit(spellID, now)
     return nil
 end
 
+-- /unbuffed cdebug -> the diagnostics log (ns.DebugLog), not the chat.
+-- Only casts of buffs Unbuffed knows are logged: procs and attacks fire
+-- the same event on every swing and would bury the interesting lines.
+local lastDebug
 local function CastDebug(spellID, verdict)
     if ns.db and ns.db.castDebug then
-        print(string.format("Unbuffed cdebug %s (%s): %s", tostring(spellID),
-            tostring(GetSpellName(spellID)), verdict))
+        local line = string.format("cast %s (%s): %s", tostring(spellID),
+            type(spellID) == "number" and tostring(GetSpellName(spellID)) or "?", verdict)
+        if line == lastDebug then return end -- a repeat adds nothing
+        lastDebug = line
+        ns.DebugLog(line)
     end
 end
 
 function ns.NoteOwnCast(spellID, now)
-    if not ns.api.AurasSecret() then return end -- live data will tell
     -- IsSecret FIRST: even comparing a secret value with nil throws
-    if ns.api.IsSecret(spellID) or spellID == nil then return end
-    if not (ns.bookSpellIDs and ns.bookSpellIDs[spellID]) then
-        CastDebug(spellID, "ignored - not a spell from my book (proc / triggered)")
+    if ns.api.IsSecret(spellID) or spellID == nil then
+        if ns.inCombat then CastDebug("?", "ignored - the client hides the cast's spell id") end
         return
     end
+    -- from my spellbook, matched by ID: the client reports hidden triggered
+    -- spells (seal procs) through the same event, see CLICK_WINDOW above
+    if not (ns.bookSpellIDs and ns.bookSpellIDs[spellID]) then return end
     local name = GetSpellName(spellID)
     if not name then return end
     local entry
     for _, e in ipairs(ns.entries) do
         if not e.weapon and e.names[name] then entry = e break end
     end
-    if not entry then return end
+    if not entry then return end -- an attack, a heal: not a buff
+    if not ns.api.AurasSecret() then
+        -- live data will tell; in a fight that is worth knowing
+        if ns.inCombat then CastDebug(spellID, "auras readable right now - the live scan decides") end
+        return
+    end
     local unit = "player"
     local click = ns.pendingClick
     local clicked = click and click.key == entry.key and (now - click.t) <= CLICK_WINDOW
@@ -964,16 +1239,31 @@ function ns.NoteOwnCast(spellID, now)
         -- castable on anyone: the send event named the target, else unknown
         unit = SentTargetUnit(spellID, now)
         if not unit then
-            CastDebug(spellID, "ignored - castable on others and the target is unknown")
+            CastDebug(spellID, "ignored - castable on others and the target is unknown (" .. sentNote .. ")")
             return
         end
     end
     local cached = auraCache[unit]
-    if not cached then return end
+    if not cached then
+        CastDebug(spellID, "ignored - no pre-fight snapshot of " .. unit)
+        return
+    end
     -- a recast on top of a running buff refreshes the SAME aura instance:
     -- keep its id, so the instance check can still see it vanish later
     local prev = cached[name]
     for member in pairs(entry.names) do cached[member] = nil end
+    if entry.pool then
+        -- one blessing of mine per target: the new one replaced my old one
+        local me = ns.api.UnitNameSafe("player")
+        for _, e in ipairs(ns.entries) do
+            if e.pool == entry.pool and e ~= entry then
+                for member in pairs(e.names) do
+                    local a = cached[member]
+                    if a and me and a.sourceName == me then cached[member] = nil end
+                end
+            end
+        end
+    end
     local dur = ns.ClassDB().durCache[entry.key] or entry.dur or 0
     cached[name] = {
         duration = dur, expires = dur > 0 and (now + dur) or nil,
@@ -1045,6 +1335,45 @@ local function ProviderReachable(entry)
     return false
 end
 
+-- "Tanks" rule (cfg.tankOnly, nil = the line's default): while my group
+-- has a TANK, a buff like Thorns only matters on tanks - "instance" = only
+-- inside instances (open-world questing: everybody tanks their own mobs,
+-- and roles there are leftovers), "always" = everywhere, false = off.
+-- Without a group, or with nobody flagged tank, the buff is wanted on
+-- everybody as before. Only castable-on-others buffs take the rule.
+function ns.TankOnly(entry, cfg)
+    if not entry.others then return false end
+    local v = cfg.tankOnly
+    if v == nil then v = entry.tankOnly end
+    if v == true then return "always" end -- unreleased 1.10 dev saves
+    if v == "instance" or v == "always" then return v end
+    return false
+end
+
+local function GroupHasTank()
+    if ns.api.UnitRole("player") == "TANK" then return true end
+    for i = 1, 4 do
+        local u = "party" .. i
+        if UnitExists(u) and ns.api.UnitRole(u) == "TANK" then return true end
+    end
+    return false
+end
+
+-- unit = who would wear the buff ("player" for my own and incoming ones)
+function ns.RoleAllows(entry, cfg, unit)
+    -- roles that get nothing from it (Might on a healer)
+    if entry.noRoles then
+        local role = ns.api.UnitRole(unit)
+        if role and entry.noRoles[role] then return false end
+    end
+    local mode = ns.TankOnly(entry, cfg)
+    if not mode then return true end
+    if mode == "instance" and not InInstance() then return true end
+    if not (IsInGroup and IsInGroup()) then return true end
+    if not GroupHasTank() then return true end
+    return ns.api.UnitRole(unit) == "TANK"
+end
+
 local function WhereAllows(cfg, entry, unit)
     -- extra AND rule on top of the where mode (cfg.noCity): quiet while I
     -- stand in a capital - nobody rebuffs at the auction house
@@ -1098,11 +1427,40 @@ end
 
 local AddVisible -- defined below EvalList
 
+-- did I cast this entry's buff on the unit? Attributed by caster name. My
+-- own casts always report the caster "player" while auras are readable, so
+-- a buff WITHOUT a caster came from someone no unit token points at - a
+-- paladin outside my group. Only while the client hides auras (Forever
+-- mid-fight) can a caster be missing on my own buff; there it counts as
+-- mine as long as nobody in the group could have cast it.
+local function MyAuraPresent(entry, auras)
+    local me = ns.api.UnitNameSafe("player")
+    local unknownIsOthers = (ns.partyClasses[ns.playerClass] or 0) > 0
+        or not ns.api.AurasSecret()
+    for name in pairs(entry.names) do
+        local aura = auras[name]
+        if aura then
+            if aura.sourceName then
+                if not me or aura.sourceName == me then return true end
+            elseif not unknownIsOthers then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- Pool entries (paladin blessings): a target holds ONE buff per provider
--- member, so with P paladins and A pool buffs already on me, only the top
--- (P - A) tracked-but-missing entries BY PRIORITY may show an icon.
--- Expiring pool buffs are unaffected - they are already on me.
-local function PoolMissingAllowance(entries, auras, isForeign)
+-- member, so with P providers and A pool buffs of theirs already on the
+-- target, only the top (P - A) tracked-but-missing entries BY PRIORITY may
+-- show an icon. Expiring pool buffs are unaffected - they are already on.
+--   incoming (isForeign): P = paladins in my group, A = ANY pool buff on me
+--   my own (me or a party member): P = 1 (me), A = pool buffs *I* cast -
+--     whatever blessing I gave, it is the one I chose for that target (no
+--     way to know which class wants which), so no nag for my priority 1;
+--     another paladin's blessing does not use up mine
+-- eligibleFn(entry, cfg): the caller's own icon gate for that target.
+local function PoolMissingAllowance(entries, auras, isForeign, eligibleFn)
     local pools, allowed = {}, {}
     for _, entry in ipairs(entries) do
         if entry.pool then
@@ -1116,8 +1474,10 @@ local function PoolMissingAllowance(entries, auras, isForeign)
                 pools[entry.pool] = p
             end
             p.byKey[entry.key] = entry
-            -- ANY pool buff on me consumes a provider, tracked or not
-            if AuraPresent(entry, auras) then p.active = p.active + 1 end
+            -- a pool buff consumes a provider, tracked or not
+            local spent
+            if isForeign then spent = AuraPresent(entry, auras) else spent = MyAuraPresent(entry, auras) end
+            if spent then p.active = p.active + 1 end
         end
     end
     for pool, p in pairs(pools) do
@@ -1125,15 +1485,7 @@ local function PoolMissingAllowance(entries, auras, isForeign)
         for _, key in ipairs(ns.PoolOrder(pool)) do
             local entry = p.byKey[key]
             if entry and budget > 0 then
-                local cfg = ns.GetEntryConfig(key)
-                local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
-                    and WhereAllows(cfg, entry)
-                if isForeign then
-                    eligible = eligible and not ns.dismissed[key]
-                        and ns.ProviderAvailable(entry)
-                        and (not entry.talent or ns.TalentBuffsEnabled())
-                end
-                if eligible and not AuraPresent(entry, auras) then
+                if eligibleFn(entry, ns.GetEntryConfig(key)) and not AuraPresent(entry, auras) then
                     allowed[key] = true
                     budget = budget - 1
                 end
@@ -1143,20 +1495,74 @@ local function PoolMissingAllowance(entries, auras, isForeign)
     return allowed
 end
 
+-- icon gate of my own / incoming entries (the player's bar)
+local function PlayerPoolEligible(isForeign)
+    return function(entry, cfg)
+        local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
+            and WhereAllows(cfg, entry) and ns.RoleAllows(entry, cfg, "player")
+        if isForeign then
+            eligible = eligible and not ns.dismissed[entry.key]
+                and ns.TargetAllowed(entry, cfg, ns.playerClass)
+                and ns.ProviderAvailable(entry)
+                and (not entry.talent or ns.TalentBuffsEnabled())
+        end
+        return eligible
+    end
+end
+
+-- /unbuffed adebug: every tracked buff of mine, with the gate that decides
+-- its icon - tells "the tracker hides it" apart from "the display does"
+function ns.ExplainOwnEntries(now)
+    local out = {}
+    local auras = ns.ScanUnitAuras("player", now)
+    if not auras then
+        out[1] = "own buffs: aura data unknown"
+        return out
+    end
+    local poolAllowed = PoolMissingAllowance(ns.entries, auras, false, PlayerPoolEligible(false))
+    for _, entry in ipairs(ns.entries) do
+        local cfg = ns.GetEntryConfig(entry.key)
+        local verdict
+        if not ns.IsTracked(entry, cfg) then
+            verdict = nil -- untracked: not worth a line
+        elseif not CombatAllows(cfg) then
+            verdict = "hidden: combat rule (" .. tostring(cfg.combat) .. ", inCombat=" .. tostring(ns.inCombat) .. ")"
+        elseif cfg.noCity and ns.api.InMajorCity() then
+            verdict = "hidden: in a major city"
+        elseif not WhereAllows(cfg, entry) then
+            verdict = "hidden: where rule (" .. tostring(cfg.where) .. ")"
+        elseif not ns.RoleAllows(entry, cfg, "player") then
+            verdict = "hidden: role rule"
+        else
+            local state = entry.weapon and ns.EvaluateWeaponEntry(entry, cfg)
+                or entry.tracking and ns.EvaluateTrackingEntry(entry)
+                or ns.EvaluateEntry(entry, cfg, auras, true)
+            if state == "missing" and entry.pool and not poolAllowed[entry.key] then
+                verdict = "hidden: blessing pool (one of mine is on me)"
+            else
+                verdict = state
+            end
+        end
+        if verdict then out[#out + 1] = string.format("own: %s - %s", entry.primaryName or tostring(entry.key), verdict) end
+    end
+    return out
+end
+
 -- weaponOnly: the aura data is unknown (Forever, secret, never scanned) -
 -- only weapon temp enchants, which stay readable in combat, are evaluated
 local function EvalList(visible, entries, auras, isForeign, weaponOnly)
-    local poolAllowed = PoolMissingAllowance(entries, auras, isForeign)
+    local poolAllowed = PoolMissingAllowance(entries, auras, isForeign, PlayerPoolEligible(isForeign))
     local seenMutex = {}
     for _, entry in ipairs(entries) do
         local cfg = ns.GetEntryConfig(entry.key)
         local eligible = ns.IsTracked(entry, cfg) and CombatAllows(cfg)
-            and WhereAllows(cfg, entry)
+            and WhereAllows(cfg, entry) and ns.RoleAllows(entry, cfg, "player")
             and (entry.weapon or entry.tracking or not weaponOnly)
         if isForeign then
             -- armed only while someone of the providing class is in the
             -- party AND high enough level to plausibly know the buff
             eligible = eligible and ns.ProviderAvailable(entry)
+                and ns.TargetAllowed(entry, cfg, ns.playerClass)
                 and not ns.dismissed[entry.key]
                 and (not entry.talent or ns.TalentBuffsEnabled())
         end
@@ -1274,6 +1680,9 @@ function ns.ComputeGroupVisible(now)
         end
         return members
     end
+    -- raid: party bars are off for now (they track only my subgroup via
+    -- party1-4 and did not work well in raids) - no members, no bars
+    if IsInRaid and IsInRaid() then return members end
     for i = 1, 4 do
         local unit = "party" .. i
         -- UnitIsVisible: aura data only exists for members within visual
@@ -1291,12 +1700,22 @@ function ns.ComputeGroupVisible(now)
         if auras then
             local _, mClass = UnitClass(unit)
             local list = {}
+            local function memberEligible(entry, cfg)
+                return ns.IsTracked(entry, cfg) and cfg.group ~= false and entry.others and CombatAllows(cfg)
+                    and WhereAllows(cfg, entry, unit)
+                    and ns.RoleAllows(entry, cfg, unit)
+                    and ns.TargetAllowed(entry, cfg, mClass)
+            end
+            -- blessings: one of mine per member - the one I gave satisfies
+            -- the bar, else only my top-priority blessing for them shows
+            local poolAllowed = PoolMissingAllowance(ns.entries, auras, false, memberEligible)
             for _, entry in ipairs(ns.entries) do
                 local cfg = ns.GetEntryConfig(entry.key)
-                if ns.IsTracked(entry, cfg) and cfg.group ~= false and entry.others and CombatAllows(cfg)
-                    and WhereAllows(cfg, entry, unit)
-                    and ns.TargetAllowed(entry, cfg, mClass) then
+                if memberEligible(entry, cfg) then
                     local state, remaining, activeID = ns.EvaluateEntry(entry, cfg, auras, true)
+                    if state == "missing" and entry.pool and not poolAllowed[entry.key] then
+                        state = "ok" -- I already blessed this member
+                    end
                     if state ~= "ok" then
                         local spellID = activeID or entry.key
                         list[#list + 1] = {
@@ -1384,6 +1803,8 @@ ns.OnLogin(function()
         if ns.api.IsSecret(unit) then return end -- never touch a secret token
         if event == "UNIT_AURA" then
             if unit == "player" or (type(unit) == "string" and unit:find("^party%d")) then
+                -- arg2 = updateInfo on the modern engine (Forever)
+                if ns.isForever then ns.NoteAurasRemoved(unit, arg2) end
                 ns.RefreshTracker()
             end
         elseif event == "UNIT_SPELLCAST_SENT" then
@@ -1445,6 +1866,7 @@ ns.OnLogin(function()
     tryRegister("PLAYER_REGEN_DISABLED")
     tryRegister("PLAYER_REGEN_ENABLED")
     tryRegister("GROUP_ROSTER_UPDATE")
+    tryRegister("PLAYER_ROLES_ASSIGNED") -- "Tanks only" rule
     -- US-54: equipment swaps change which weapon-slot entries exist; expiry
     -- itself fires NO event - the heartbeat above is the poll. Guarded like
     -- the rest: RegisterEvent THROWS on events this client has removed.

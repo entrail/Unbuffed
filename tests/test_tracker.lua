@@ -231,6 +231,22 @@ test("where=range gates group bars by member range", function()
     assertEqual(#(members[1].list), 1, "instance -> range ignored")
 end)
 
+test("raid: no party bars at all", function()
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR", "PRIEST" }
+    end)
+    track(b, 1126, { where = "any" })
+    local members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#(members[1].list), 1, "party: member missing MotW")
+    b.m.state.inRaid = true
+    members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(members[1], nil, "raid: no bar for party1")
+    assertEqual(members[2], nil, "raid: no bar for party2")
+    b.m.state.inRaid = false
+    members = b.ns.ComputeGroupVisible(b.m.state.now)
+    assertEqual(#(members[1].list), 1, "back to party: bars return")
+end)
+
 test("observed aura duration heals the data (durCache)", function()
     local b = druidBoot()
     track(b, 1126)
@@ -453,6 +469,87 @@ test("blessing pool: expiring active blessing still shows countdown", function()
     assertEqual(vis[1] and vis[1].state, "expiring", "active pool buff expires normally")
 end)
 
+-- paladin player: Kings / Wisdom / Might known, Kings promoted to priority 1
+local function paladinBoot(party)
+    local b = resetTracking(T.boot(function(m)
+        m.state.class = "PALADIN"
+        m.state.spellNames[19740] = "Blessing of Might"
+        for id, n in pairs(BLESSING_NAMES) do m.state.spellNames[id] = n end
+        m.state.spellbook = { "Blessing of Might", "Blessing of Wisdom", "Blessing of Kings" }
+        m.state.party = party
+    end))
+    track(b, 19742) -- wisdom
+    track(b, 20217) -- kings
+    b.ns.PromotePoolEntry("blessing", 20217)
+    return b
+end
+
+test("my blessing pool on party bars: any blessing of mine satisfies a member", function()
+    local b = paladinBoot({ "MAGE", "WARRIOR" })
+    local function list(i) return b.ns.ComputeGroupVisible(b.m.state.now)[i].list end
+
+    -- unblessed: only my priority 1 nags, not every tracked blessing
+    assertEqual(#list(1), 1, "mage: one blessing of mine, not two")
+    assertEqual(list(1)[1].entry.key, 20217, "kings is priority 1")
+
+    -- I gave the mage Wisdom instead of Kings: that was my choice -> quiet
+    b.m.state.unitBuffs.party1 = { { name = "Blessing of Wisdom", duration = 3600, expirationTime = b.m.state.now + 3000, source = "player" } }
+    assertEqual(#list(1), 0, "my wisdom satisfies the mage")
+
+    -- even an UNTRACKED blessing of mine counts (Might on the warrior)
+    b.m.state.unitBuffs.party2 = { { name = "Blessing of Might", duration = 3600, expirationTime = b.m.state.now + 3000, source = "player" } }
+    assertEqual(#list(2), 0, "my might satisfies the warrior")
+
+    -- my blessing running out still counts down
+    b.m.state.unitBuffs.party1[1].expirationTime = b.m.state.now + 5
+    b.ns.GetEntryConfig(19742).warn = 60
+    assertEqual(list(1)[1] and list(1)[1].state, "expiring", "expiring wisdom still shown")
+end)
+
+test("my blessing pool on party bars: another paladin's blessing does not use up mine", function()
+    local b = paladinBoot({ "WARRIOR", "PALADIN" })
+    local function list(i) return b.ns.ComputeGroupVisible(b.m.state.now)[i].list end
+    b.m.state.unitBuffs.party1 = { { name = "Blessing of Might", duration = 3600, expirationTime = b.m.state.now + 3000, source = "party2" } }
+    assertEqual(#list(1), 1, "their might leaves my slot free")
+    assertEqual(list(1)[1].entry.key, 20217, "my kings still asked for")
+
+    -- they gave Kings: it is on, my next priority takes over (wisdom is
+    -- not for warriors by default -> nothing left to nag about)
+    b.m.state.unitBuffs.party1[1].name = "Blessing of Kings"
+    assertEqual(#list(1), 0, "kings on, wisdom filtered for warriors")
+end)
+
+test("my blessing pool on myself: only my own blessing uses my slot", function()
+    local b = paladinBoot({ "WARRIOR", "PALADIN" })
+    local function vis() return b.ns.ComputeVisible(b.m.state.now) end
+    b.m.state.buffs = { { name = "Blessing of Wisdom", duration = 3600, expirationTime = b.m.state.now + 3000, source = "player" } }
+    assertEqual(#vis(), 0, "self-cast wisdom satisfies me")
+
+    b.m.state.buffs[1].source = "party2"
+    assertEqual(#vis(), 1, "the other paladin's wisdom leaves my slot")
+    assertEqual(vis()[1].entry.key, 20217, "kings from me")
+
+    -- no caster = a paladin outside my group (my own casts say "player"),
+    -- even when I am the only paladin in it
+    b.m.state.buffs[1].source = nil
+    assertEqual(#vis(), 1, "unknown caster + other paladin -> not mine")
+    b.m.state.party = { "WARRIOR" }
+    b.m.Fire("GROUP_ROSTER_UPDATE")
+    assertEqual(#vis(), 1, "unknown caster, only paladin -> still an outsider")
+end)
+
+test("my blessing pool on party bars: a blessing from outside the group does not count", function()
+    local b = paladinBoot({ "MAGE" })
+    local function list(i) return b.ns.ComputeGroupVisible(b.m.state.now)[i].list end
+    -- a stranger's Wisdom: no unit token for its caster -> source nil
+    b.m.state.unitBuffs.party1 = { { name = "Blessing of Wisdom", duration = 3600, expirationTime = b.m.state.now + 3000 } }
+    assertEqual(#list(1), 1, "stranger's wisdom leaves my slot free")
+    assertEqual(list(1)[1].entry.key, 20217, "my kings still asked for")
+    -- a stranger I happen to target is named -> same answer
+    b.m.state.unitBuffs.party1[1].source = "stranger"
+    assertEqual(#list(1), 1, "named stranger is not me either")
+end)
+
 test("dampen/amplify are a mutex: first tracked wins", function()
     local b = druidBoot(function(m)
         m.state.spellNames[604] = "Dampen Magic"
@@ -614,6 +711,119 @@ test("group preview: four dummy members render bars + name tags", function()
     b.ns.testModeGroup = false
 end)
 
+test("tanks only: Thorns goes to the tank once the group has one", function()
+    local b = druidBoot(function(m)
+        m.state.party = { "WARRIOR", "MAGE" }
+        m.state.inInstance = true
+        m.state.spellbook = { "Thorns" }
+    end)
+    track(b, 467, { where = "any" })
+    b.ns.RefreshTracker()
+    local function bars()
+        local members = b.ns.ComputeGroupVisible(b.m.state.now)
+        return #members[1].list, #members[2].list
+    end
+    local function ownThorns()
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 467 then return true end
+        end
+        return false
+    end
+    local entry
+    for _, e in ipairs(b.ns.entries) do if e.key == 467 then entry = e end end
+    assertTrue(entry and b.ns.TankOnly(entry, b.ns.GetEntryConfig(467)), "Thorns defaults to tanks only")
+
+    -- no roles picked: everybody, as before
+    local w, m = bars()
+    assertEqual(w, 1, "no tank: warrior"); assertEqual(m, 1, "no tank: mage")
+    assertTrue(ownThorns(), "no tank: on me too")
+
+    -- the warrior is the tank
+    b.m.state.roles = { party1 = "TANK", party2 = "DAMAGER", player = "HEALER" }
+    w, m = bars()
+    assertEqual(w, 1, "tank keeps it"); assertEqual(m, 0, "dps does not")
+    assertFalse(ownThorns(), "healer me does not")
+
+    -- I tank in bear form
+    b.m.state.roles = { party1 = "DAMAGER", player = "TANK" }
+    w, m = bars()
+    assertEqual(w, 0, "warrior dps now")
+    assertTrue(ownThorns(), "tank me wants it")
+
+    -- unreadable roles: treated as no tank -> everybody
+    b.m.state.rolesSecret = true
+    w, m = bars()
+    assertEqual(w + m, 2, "secret roles fail open")
+    b.m.state.rolesSecret = false
+
+    -- switched off per buff
+    b.m.state.roles = { party1 = "TANK" }
+    b.ns.GetEntryConfig(467).tankOnly = false
+    w, m = bars()
+    assertEqual(w + m, 2, "rule off: everybody")
+end)
+
+test("tanks only: an incoming Thorns only nags the tank", function()
+    local b = T.boot(function(m)
+        m.state.class = "WARRIOR"
+        m.state.spellNames = { [467] = "Thorns" }
+        m.state.party = { "DRUID" }
+        m.state.inInstance = true
+    end)
+    track(b, 467, { where = "any" })
+    b.ns.RefreshTracker()
+    local function nagged()
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 467 then return true end
+        end
+        return false
+    end
+    assertTrue(nagged(), "no roles: incoming Thorns nags as before")
+    b.m.state.roles = { player = "DAMAGER", party1 = "TANK" }
+    assertFalse(nagged(), "dps warrior: the druid tanks")
+    b.m.state.roles = { player = "TANK" }
+    assertTrue(nagged(), "tank warrior wants it")
+end)
+
+local function barSlots(b, i)
+    local out = {}
+    local bar = b.ns.groupBarFrames[i]
+    for j = 1, (bar and bar.iconCount or 0) do
+        if bar.icons[j].__shown then out[#out + 1] = bar.icons[j] end
+    end
+    return out
+end
+
+for _, forever in ipairs({ false, true }) do
+    local label = forever and "Forever" or "Era"
+    test("group bars (" .. label .. "): an out-of-range member's icon turns red", function()
+        local b = druidBoot(function(m)
+            if forever then m.UseForeverAPI() end
+            m.state.party = { "WARRIOR", "MAGE" }
+            m.state.inInstance = true
+        end)
+        track(b, 1126, { where = "range" })
+        b.m.state.outOfRange.party2 = true
+        b.ns.UpdateGroupBars(b.ns.ComputeGroupVisible(b.m.state.now))
+        local s1, s2 = barSlots(b, 1), barSlots(b, 2)
+        assertEqual(#s1, 1, "party1 icon")
+        assertEqual(#s2, 1, "party2 icon (instance: shown although far)")
+        assertFalse(s1[1].outOfRange, "party1 in range")
+        assertTrue(s2[1].outOfRange, "party2 out of range")
+
+        b.m.state.outOfRange.party2 = nil -- walked back
+        b.ns.UpdateGroupBars(b.ns.ComputeGroupVisible(b.m.state.now))
+        assertFalse(barSlots(b, 2)[1].outOfRange, "back in range")
+
+        if forever then -- an unreadable answer never paints red
+            b.m.state.rangeSecret = true
+            b.m.state.outOfRange.party2 = true
+            b.ns.UpdateGroupBars(b.ns.ComputeGroupVisible(b.m.state.now))
+            assertFalse(barSlots(b, 2)[1].outOfRange, "secret range -> fail open")
+        end
+    end)
+end
+
 test("group bars: an out-of-visibility member shows NO bar (not 'unbuffed')", function()
     -- live fort report 2026-08-28: beyond ~100 yd UnitBuff returns nothing,
     -- so a fully buffed member across the dungeon rendered as missing
@@ -687,6 +897,8 @@ test("one ask covers all shown buffs of a provider class", function()
         m.state.spellNames[1459] = "Arcane Intellect"
         m.state.spellNames[604] = "Dampen Magic"
         m.state.spellNames[1008] = "Amplify Magic"
+        m.state.spellNames[10157] = "Arcane Intellect"
+        m.state.spellNames[10174] = "Dampen Magic"
         m.state.party = { "MAGE" }
     end)
     track(b, 1459)
@@ -704,11 +916,51 @@ test("one ask covers all shown buffs of a provider class", function()
     local msg = b.ns.BuildAskMessage(intEntry, table.concat(names, ", "))
     assertEqual(msg, "Missing buffs: Arcane Intellect, Dampen Magic - Party1 rebuff me please?")
 
+    -- as sent: the buffs become spell links (tooltip in the reader's language)
+    local _, links = b.ns.CollectMissingForProvider("MAGE", b.m.state.now)
+    assertEqual(#links, 2, "one link per name")
+    msg = b.ns.BuildAskText(intEntry, names, links)
+    assertEqual(msg, "Missing buffs: |cff71d5ff|Hspell:10157:0|h[Arcane Intellect]|h|r, "
+        .. "|cff71d5ff|Hspell:10174:0|h[Dampen Magic]|h|r - Party1 rebuff me please?",
+        "linked ask, top ranks for a level 60 mage")
+
+    -- too long for one chat line with links -> plain names, never a cut link
+    b.ns.db.askMessage = string.rep("x", 200) .. " {buff}"
+    msg = b.ns.BuildAskText(intEntry, names, links)
+    assertEqual(msg, string.rep("x", 200) .. " Arcane Intellect, Dampen Magic", "plain fallback")
+    b.ns.db.askMessage = "Missing buffs: {buff} - {player} rebuff me please?"
+
     -- buffed one of them -> only the other remains in the ask
     b.m.state.buffs = { { name = "Arcane Intellect", duration = 1800, expirationTime = b.m.state.now + 1700 } }
     names = b.ns.CollectMissingForProvider("MAGE", b.m.state.now)
     assertEqual(#names, 1)
     assertEqual(names[1], "Dampen Magic")
+end)
+
+test("ask links the rank the asked member can put on me", function()
+    local b = druidBoot(function(m)
+        m.state.spellNames[1459] = "Arcane Intellect"
+        m.state.spellNames[23028] = "Arcane Brilliance"
+        m.state.party = { "MAGE" }
+    end)
+    local int
+    for _, e in ipairs(b.ns.foreignEntries) do
+        if e.key == 1459 then int = e end
+    end
+    local function linkFor(mageLvl, myLvl, spellID)
+        b.m.state.partyLevels = { mageLvl }
+        b.m.state.level = myLvl
+        b.m.Fire("GROUP_ROSTER_UPDATE")
+        return b.ns.AskLinkSpellID(int, spellID or 1459)
+    end
+    assertEqual(linkFor(60, 60), 10157, "level 60 mage: rank 5")
+    assertEqual(linkFor(30, 60), 1461, "level 30 mage: rank 3 (learned at 28)")
+    assertEqual(linkFor(13, 60), 1459, "level 13 mage: rank 1")
+    assertEqual(linkFor(60, 15), 1460, "me level 15: nothing above level 25 fits me")
+    assertEqual(linkFor(60, 60, 1460), 10157, "any rank id finds its chain")
+    assertEqual(linkFor(60, 60, 23028), 23028, "Arcane Brilliance kept when reachable")
+    assertEqual(linkFor(45, 60, 23028), 10156, "level 45 mage: Brilliance -> Intellect rank 4")
+    assertEqual(b.ns.AskLinkSpellID(int, 99999), 10156, "unknown id: entry lines decide")
 end)
 
 test("SetTrackAll: mutex pair gets only ONE member, choice preserved", function()

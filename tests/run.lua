@@ -13,6 +13,7 @@ local FILES = {
     "Compat.lua",
     "Locales/ruRU.lua",
     "BuffData.lua",
+    "BuffRanks.lua",
     "Tracker.lua",
     "Display.lua",
     "GroupBars.lua",
@@ -62,6 +63,7 @@ local SUITE_FILES = {
     "test_display_only.lua",
     "test_detection.lua",
     "test_forever_secrecy.lua",
+    "test_roles.lua",
 }
 for _, s in ipairs(SUITE_FILES) do
     currentSuite = s

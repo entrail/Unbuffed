@@ -1,5 +1,60 @@
 # Changelog
 
+## v1.10.0 (2026-12-23)
+
+- In a raid the party bars are switched off for now: no missing buffs are
+  shown on your group or raid members there. Your own bar works as
+  before. The party bars return as soon as you are back in a 5-man group.
+- Asking your party for a buff now posts the buffs as clickable spell
+  links. The link text is still in your own client language, but anyone
+  can hover it to see the tooltip in theirs, so it no longer matters which
+  language the other players use. Each link shows the highest rank the
+  player you ask can have at their level, and never a rank too high to be
+  cast on you at your level. If the links would make the message too long
+  for one chat line, it falls back to plain names.
+
+- New "Group roles" section in the "Check when & where" picker of every
+  buff you can cast on others: **Everyone** / **Only the tank in
+  instances** / **Only the tank, everywhere**. While someone in your group
+  has the Tank role (group finder or the party right-click menu), the
+  buff is then only shown for tanks - on the party bars, on yourself and
+  as an incoming buff. Thorns defaults to "only the tank in instances";
+  in the open world everybody still gets it. Solo, or in a group without
+  a tank, nothing changes. The button shows it as "tk" / "tk!".
+- Paladins: a party member who carries any blessing of yours no longer
+  shows a missing blessing on their bar. Kings at priority 1 and Wisdom
+  given to the mage instead: the mage's bar stays quiet, since which
+  blessing a class gets is your call. An unblessed member now shows only
+  your highest-priority blessing for them, not every tracked one. Your
+  own bar counts only blessings you cast yourself: another paladin's
+  blessing on you no longer hides your own, whether they are in your
+  group or not.
+- WoW Forever: a buff you cast mid-fight on yourself or a party member by
+  hand now clears its icon again. Forever names the cast's target as
+  "Name Realm" (with a space), which Unbuffed did not recognize, so such
+  casts were ignored until the fight ended.
+- WoW Forever: a buff that is right-clicked off or dispelled mid-fight now
+  shows as missing at once, also when the client hides the list of your
+  auras for the fight - Unbuffed now reads the removal from the aura
+  event itself.
+- Blessing of Might (and Greater Might) is no longer suggested for
+  players with the Healer role - holy paladins, resto druids and resto
+  shamans, which the class filter cannot tell apart.
+- Incoming buffs now respect the class defaults as well: a warrior or
+  rogue is no longer reminded to ask for Arcane Intellect, Divine Spirit
+  or Blessing of Wisdom, a mage, priest or warlock not for Blessing of
+  Might.
+- Party bars: an icon turns red, like an action button, while that party
+  member is out of range of the buff spell (tooltip: "Out of range.").
+  Mostly useful in dungeons, where a far member's bar stays visible.
+- WoW Forever: rebuffing a party member (or yourself) mid-fight with a
+  buff that can be cast on others (Thorns, Mark of the Wild, blessings,
+  ...) now clears the icon again. The client hides the cast's target name
+  in combat, so Unbuffed now uses the target the client picks itself: your
+  friendly target, or yourself on a self-cast. If your mouse is over a
+  different party member (could have been a mouseover macro) the cast is
+  still ignored until the fight ends.
+
 ## v1.9.1 (2026-11-30)
 
 - WoW Forever: the tracking reminder now also appears for characters

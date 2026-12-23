@@ -125,6 +125,86 @@ test("secrecy: a refresh keeps the instance, so a later cancel is still caught",
     assertEqual(fury(b) and fury(b).state, "missing", "cancel after the refresh still seen")
 end)
 
+test("live 2026-12-14: Kings right-clicked off in combat while auras stay readable", function()
+    local b = T.boot(function(m)
+        m.UseForeverAPI()
+        m.state.class = "PALADIN"
+        m.state.spellNames = {
+            [25780] = "Righteous Fury", [20217] = "Blessing of Kings", [19740] = "Blessing of Might",
+            [19742] = "Blessing of Wisdom", [20154] = "Seal of Righteousness", [1311649] = "Seal of Fury",
+            [7294] = "Retribution Aura", [465] = "Devotion Aura",
+        }
+        m.state.spellbook = { "Righteous Fury", "Blessing of Kings", "Blessing of Might", "Blessing of Wisdom",
+            "Seal of Righteousness", "Seal of Fury", "Devotion Aura", "Retribution Aura" }
+        local now = m.state.now
+        m.state.buffs = {
+            { name = "Righteous Fury", duration = 1800, expirationTime = now + 260, source = "player" },
+            { name = "Retribution Aura", duration = 0, expirationTime = 0, source = "player" },
+            { name = "Blessing of Kings", duration = 3600, expirationTime = now + 3536, source = "player" },
+            { name = "Seal of Fury", duration = 30, expirationTime = now + 15, source = "player", spellId = 20422 },
+            { name = "Warchief's Blessing", duration = 3600, expirationTime = now + 1503 },
+        }
+    end)
+    -- the user's saved paladin settings
+    local db = b.ns.ClassDB()
+    db.poolPrio = { blessing = { 20217, 19740, 19742 } }
+    b.ns.GetEntryConfig(19740).track = false
+    b.ns.GetEntryConfig(19742).track = false
+    b.ns.GetEntryConfig(20217).noCity = true
+    local function kings()
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 20217 then return v end
+        end
+    end
+    assertEqual(kings(), nil, "kings up")
+    enterCombat(b)
+    b.m.state.aurasSecret = false -- what adebug showed live
+    table.remove(b.m.state.buffs, 3)
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(kings() and kings().state, "missing", "kings gone -> missing icon")
+end)
+
+test("secrecy: secret id list, but UNIT_AURA names the removed instance -> missing at once", function()
+    local b = T.boot(function(m)
+        m.UseForeverAPI()
+        m.state.class = "PALADIN"
+        m.state.spellNames = { [20217] = "Blessing of Kings", [25780] = "Righteous Fury" }
+        m.state.spellbook = { "Blessing of Kings", "Righteous Fury" }
+        m.state.instanceIDsSecret = true
+        m.state.buffs = {
+            { name = "Blessing of Kings", duration = 3600, expirationTime = m.state.now + 3000, source = "player" },
+            rf(m),
+        }
+    end)
+    b.ns.SetTrackAll(b.ns.entries, false)
+    b.ns.GetEntryConfig(20217).track = true
+    local function kings()
+        for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+            if v.entry.key == 20217 then return v end
+        end
+    end
+    assertEqual(kings(), nil, "kings up before the pull")
+    local kingsID = b.m.state.buffs[1].auraInstanceID
+    assertTrue(kingsID ~= nil, "instance id assigned by the scan")
+    enterCombat(b)
+
+    -- right-click cancel: the plain event alone cannot tell (frozen)
+    table.remove(b.m.state.buffs, 1)
+    b.m.Fire("UNIT_AURA", "player")
+    assertEqual(kings(), nil, "no removal info -> frozen, as before")
+
+    -- a SECRET removal list is ignored without touching it
+    b.m.Fire("UNIT_AURA", "player", { removedAuraInstanceIDs = b.m.SECRET })
+    assertEqual(kings(), nil, "secret removal list: still frozen")
+
+    -- the event names the removed instance -> gone at once
+    b.m.Fire("UNIT_AURA", "player", { removedAuraInstanceIDs = { kingsID } })
+    assertEqual(kings() and kings().state, "missing", "removed id -> kings missing")
+
+    -- the other buff is untouched
+    assertEqual(fury(b), nil, "righteous fury still counted as up")
+end)
+
 test("secrecy: a buff that stays readable in combat (never secret) is live", function()
     local b = paladin()
     enterCombat(b)
@@ -283,8 +363,34 @@ test("debug: /unbuffed adebug for the player and a party member runs clean", fun
     b.m.SlashCmdList["UNBUFFED"]("adebug party1")
     b.m.SlashCmdList["UNBUFFED"]("adebug party3")
     assertEqual(b.env.UnbuffedDB.errorLog, nil, "no error logged")
-    local all = table.concat(printed, " | ")
-    assertTrue(all:find("aura scan party1", 1, true), "party scan printed")
+    -- the report goes to the SavedVariables log, the chat gets one line each
+    local chat = table.concat(printed, " | ")
+    assertEqual(#printed, 3, "one chat line per call")
+    assertTrue(chat:find("party3 does not exist", 1, true), "missing member reported in chat")
+    local all = table.concat(b.env.UnbuffedDB.debugLog or {}, " | ")
+    assertTrue(all:find("aura scan party1", 1, true), "party scan logged")
     assertTrue(all:find("UnitInRange SECRET", 1, true), "secret range reported")
-    assertTrue(all:find("party3 does not exist", 1, true), "missing member reported")
+    assertTrue(all:find("own: Righteous Fury - ok", 1, true), "own buff gates logged")
+    assertTrue(all:find("display: container", 1, true), "display state logged")
+    assertFalse(chat:find("aura scan", 1, true), "no report in the chat")
+
+    -- /unbuffed log clear empties it
+    b.m.SlashCmdList["UNBUFFED"]("log clear")
+    assertEqual(b.env.UnbuffedDB.debugLog, nil, "log cleared")
+end)
+
+test("debug: cdebug logs buff casts only, never attacks or procs", function()
+    local b = paladin()
+    b.ns.db.castDebug = true
+    local printed = {}
+    b.m.print = function(...) printed[#printed + 1] = table.concat({ ... }, " ") end
+    enterCombat(b)
+    b.m.state.aurasSecret = false
+    b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "g1", 999999)  -- proc / not in my book
+    b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "g2", 25780)   -- Righteous Fury
+    b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "g3", 25780)   -- the same again
+    assertEqual(#printed, 0, "nothing in the chat")
+    local log = b.env.UnbuffedDB.debugLog or {}
+    assertEqual(#log, 1, "one line: the buff cast, repeats folded")
+    assertTrue(log[1]:find("Righteous Fury", 1, true) and log[1]:find("[combat]", 1, true), "buff cast, tagged combat")
 end)

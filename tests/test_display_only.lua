@@ -149,9 +149,113 @@ test("display only: a buff cast on a party member by hand is attributed by the s
     assertEqual(#members[2].list, 0, "party2 buffed")
     assertEqual(#members[1].list, 1, "party1 still missing it")
 
+    -- Forever's "Name Realm" format finds the member as well
+    b.m.state.unitBuffs.party1 = { { name = "Mark of the Wild", duration = 3600, expirationTime = b.m.state.now + 3600 } }
+    b.m.Fire("UNIT_SPELLCAST_SENT", "player", "Party1 Realm", "guid-r", 1126)
+    b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid-r", 1126)
+    assertEqual(#b.ns.ComputeGroupVisible(b.m.state.now)[1].list, 0, "'Party1 Realm' -> party1 buffed")
+    b.m.state.unitBuffs.party1 = {}
+    b.ns.ResetAuraCache()
+    b.m.state.aurasSecret = false
+    b.ns.ComputeGroupVisible(b.m.state.now) -- fresh readable snapshot: party1 unbuffed
+    b.m.state.aurasSecret = true
+
+    -- same name on ANOTHER realm is somebody else
+    b.m.Fire("UNIT_SPELLCAST_SENT", "player", "Party1 Elsewhere", "guid-x", 1126)
+    b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid-x", 1126)
+    assertEqual(#b.ns.ComputeGroupVisible(b.m.state.now)[1].list, 1, "other realm: not party1")
+
     -- a secret target name is ignored without touching it
     b.m.Fire("UNIT_SPELLCAST_SENT", "player", b.m.SECRET, "guid-3", 1126)
     b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid-3", 1126)
     members = b.ns.ComputeGroupVisible(b.m.state.now)
     assertEqual(#members[1].list, 1, "secret target: unknown")
+end)
+
+test("display only: solo, an EXPIRING castable-on-others buff recast on myself mid-fight", function()
+    for _, case in ipairs({
+        { label = "send names me", sendTarget = "Me" },
+        -- live Forever format: "Name Realm" with a SPACE (cdebug 2026-12-14)
+        { label = "send names me + realm (space)", sendTarget = "Me Realm" },
+        { label = "send names me + realm (hyphen)", sendTarget = "Me-Realm" },
+        { label = "secret send, mob targeted", secret = true, alias = { target = "enemy" } },
+        { label = "secret send, no target", secret = true, alias = {} },
+        { label = "secret send, mob targeted + under the mouse", secret = true, alias = { target = "enemy", mouseover = "enemy" } },
+    }) do
+        for _, sameInstance in ipairs({ true, false }) do
+            local b = T.boot(function(m)
+                m.UseForeverAPI()
+                m.state.class = "MAGE"
+                m.state.spellNames = { [1459] = "Arcane Intellect" }
+                m.state.spellbook = { "Arcane Intellect" }
+                m.state.buffs = { { name = "Arcane Intellect", duration = 1800, expirationTime = m.state.now + 100, source = "player" } }
+            end)
+            b.ns.SetTrackAll(b.ns.entries, false)
+            b.ns.GetEntryConfig(1459).track = true
+            b.ns.GetEntryConfig(1459).warn = 300
+            local function ai()
+                for _, v in ipairs(b.ns.ComputeVisible(b.m.state.now)) do
+                    if v.entry.key == 1459 then return v end
+                end
+            end
+            local tag = case.label .. (sameInstance and " (refresh)" or " (new instance)")
+            assertEqual(ai() and ai().state, "expiring", tag .. ": counting down before")
+            enterCombat(b, true)
+            b.m.Fire("UNIT_AURA", "player")
+            assertEqual(ai() and ai().state, "expiring", tag .. ": frozen countdown in the fight")
+            b.m.state.unitAlias = case.alias or {}
+            if sameInstance then
+                b.m.state.buffs[1].expirationTime = b.m.state.now + 1800
+            else
+                b.m.state.buffs = { { name = "Arcane Intellect", duration = 1800, expirationTime = b.m.state.now + 1800, source = "player" } }
+            end
+            b.m.Fire("UNIT_SPELLCAST_SENT", "player", case.secret and b.m.SECRET or case.sendTarget, "g", 1459)
+            b.m.Fire("UNIT_AURA", "player")
+            b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "g", 1459)
+            assertEqual(ai(), nil, tag .. ": recast clears the icon")
+        end
+    end
+end)
+
+test("display only: a secret send target falls back to the target / self-cast the client picks", function()
+    local b = T.boot(function(m)
+        m.UseForeverAPI()
+        m.state.class = "DRUID"
+        m.state.spellNames = { [467] = "Thorns" }
+        m.state.spellbook = { "Thorns" }
+        m.state.party = { "WARRIOR", "MAGE" }
+    end)
+    b.ns.GetEntryConfig(467).where = "any"
+    b.ns.RefreshTracker()
+    enterCombat(b, true)
+    local function cast(n)
+        b.m.Fire("UNIT_SPELLCAST_SENT", "player", b.m.SECRET, "guid-" .. n, 467)
+        b.m.Fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid-" .. n, 467)
+        return b.ns.ComputeGroupVisible(b.m.state.now)
+    end
+    assertEqual(#b.ns.ComputeGroupVisible(b.m.state.now)[1].list, 1, "party1 needs Thorns")
+
+    -- a stranger targeted: unknown, nothing cleared
+    b.m.state.unitAlias = { target = "stranger" }
+    assertEqual(#cast(1)[1].list, 1, "stranger: unknown")
+
+    -- friendly target but the mouse rests on ANOTHER member: ambiguous
+    b.m.state.unitAlias = { target = "party1", mouseover = "party2" }
+    assertEqual(#cast(2)[1].list, 1, "ambiguous: unknown")
+
+    -- the tank targeted (mouseover on the same member is fine); the new,
+    -- unreadable aura is on the unit now, as on the live client
+    b.m.state.unitBuffs.party1 = { { name = "Thorns", duration = 600, expirationTime = b.m.state.now + 600 } }
+    b.m.state.unitAlias = { target = "party1", mouseover = "party1" }
+    local members = cast(3)
+    assertEqual(#members[1].list, 0, "party1 rebuffed via target")
+    assertEqual(#members[2].list, 1, "party2 untouched")
+
+    -- hostile target: auto self-cast lands on me
+    b.m.state.unitAlias = { target = "enemy" }
+    assertTrue(b.ns.ImplicitCastTarget() == "player", "hostile target -> self")
+    b.m.state.unitAlias = {}
+    assertTrue(b.ns.ImplicitCastTarget() == "player", "no target -> self")
+    b.m.state.unitAlias = { mouseover = "party2" }
+    assertTrue(b.ns.ImplicitCastTarget() == nil, "no target but member under the mouse: ambiguous")
 end)

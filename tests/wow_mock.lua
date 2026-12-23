@@ -110,6 +110,9 @@ return function()
         unitDead = {},    -- ["party1"] = true
         unitOffline = {}, -- ["party1"] = true
         unitFar = {},     -- ["party1"] = true: beyond aura visibility range
+        outOfRange = {},  -- ["party1"] = true: beyond the buff spell's range
+        unitAlias = {},
+        roles = {},       -- ["player"|"partyN"] = "TANK"/"HEALER"/"DAMAGER" (nil = "NONE")   -- ["target"|"mouseover"] = "player"/"partyN"/"stranger"/"enemy"
         faction = "Alliance",
         now = 1000,
         combat = false,
@@ -204,12 +207,31 @@ return function()
         end
         return nil
     end
+    -- target / mouseover tokens point at another unit (state.unitAlias);
+    -- "stranger" = a friendly player outside the group, "enemy" = a mob
+    local function Resolve(unit) return M.state.unitAlias[unit] or unit end
+    -- legacy range check by spell NAME: 1 in range, 0 out of range
+    M.IsSpellInRange = function(name, unit)
+        if not name then return nil end
+        return M.state.outOfRange[unit] and 0 or 1
+    end
+    M.UnitCanAssist = function(_, unit)
+        unit = Resolve(unit)
+        if unit == "enemy" then return false end
+        return M.UnitExists(unit)
+    end
     M.UnitExists = function(unit)
-        if unit == "player" then return true end
+        unit = Resolve(unit)
+        if unit == "player" or unit == "stranger" or unit == "enemy" then return true end
         local i = tostring(unit):match("^party(%d)$")
         return (i and M.state.party[tonumber(i)]) and true or false
     end
-    M.IsInGroup = function() return #M.state.party > 0 end
+    M.IsInGroup = function() return #M.state.party > 0 or M.state.inRaid == true end
+    M.IsInRaid = function() return M.state.inRaid == true end
+    M.UnitGroupRolesAssigned = function(unit)
+        if M.state.rolesSecret then return M.SECRET end
+        return M.state.roles[unit] or "NONE"
+    end
     M.UnitFactionGroup = function() return M.state.faction end
     M.SendChatMessage = function(msg, channel)
         table.insert(M.__chat, { msg = msg, channel = channel })
@@ -278,6 +300,14 @@ return function()
     M.GetSpellBookItemName = function(i) return M.state.spellbook[i] end
     M.GetSpellInfo = function(id) return M.state.spellNames[id] end
     M.GetSpellTexture = function(id) return "tex:" .. tostring(id) end
+    -- chat link like the live client builds it; nil for an unknown id
+    local function spellLink(id)
+        local name = M.state.spellNames[id]
+        if not name then return nil end
+        return "|cff71d5ff|Hspell:" .. id .. ":0|h[" .. name .. "]|h|r"
+    end
+    M.__spellLink = spellLink
+    M.GetSpellLink = function(id) return spellLink(id) end
 
     -- US-54: weapon temp enchants + the inventory/item lookups gating them.
     -- Expirations are REMAINING milliseconds, like the live API.
@@ -350,7 +380,10 @@ return function()
         return name and ("Player-1-" .. name) or nil
     end
     M.UnitName = function(unit)
+        unit = Resolve(unit)
         if unit == "player" then return "Me" end
+        if unit == "stranger" then return "Stranger" end
+        if unit == "enemy" then return "Mob" end
         local i = tostring(unit):match("^party(%d)$")
         if i and M.state.party[tonumber(i)] then
             return (M.state.partyNames and M.state.partyNames[tonumber(i)]) or ("Party" .. i)
@@ -372,7 +405,7 @@ return function()
     function M.UseForeverAPI()
         local legacyInstant, legacyInfo = M.GetItemInfoInstant, M.GetItemInfo
         for _, gone in ipairs({ "GetNumSpellTabs", "GetSpellTabInfo", "GetSpellBookItemName",
-            "GetSpellInfo", "GetSpellTexture", "UnitBuff", "GetItemInfo", "GetItemInfoInstant" }) do
+            "GetSpellInfo", "GetSpellTexture", "GetSpellLink", "UnitBuff", "GetItemInfo", "GetItemInfoInstant" }) do
             M[gone] = nil
         end
         -- project constants of the live client (build 1.60.1.70170+):
@@ -403,7 +436,13 @@ return function()
         M.C_Spell = {
             GetSpellName = function(id) return M.state.spellNames[id] end,
             GetSpellTexture = function(id) return "tex:" .. tostring(id) end,
+            GetSpellLink = function(id) return M.__spellLink(id) end,
+            IsSpellInRange = function(id, unit)
+                if M.state.rangeSecret then return M.SECRET end
+                return not M.state.outOfRange[unit]
+            end,
         }
+        M.IsSpellInRange = nil -- Retail engine: C_Spell only
         -- a book entry's spell id: explicit, else the LOWEST id carrying its
         -- name in state.spellNames - so a test can add a same-named hidden
         -- proc spell under a higher id and it stays out of the book

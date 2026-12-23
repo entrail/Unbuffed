@@ -174,6 +174,22 @@ local function LogError(err, stack)
     while #log > ERROR_LOG_MAX do table.remove(log, 1) end
 end
 
+-- Diagnostics log (/unbuffed cdebug, adebug): an addon cannot write files,
+-- but SavedVariables are written on /reload and logout - so the lines go
+-- to UnbuffedDB.debugLog (account-wide, newest last, capped) instead of
+-- flooding the chat, and a bug report is read straight from the file.
+local DEBUG_LOG_MAX = 500
+
+function ns.DebugLog(line)
+    if type(UnbuffedDB) ~= "table" then return end
+    local log = UnbuffedDB.debugLog
+    if type(log) ~= "table" then log = {}; UnbuffedDB.debugLog = log end
+    local stamp = date and date("%H:%M:%S") or string.format("%.1f", GetTime())
+    local fight = (ns.inCombat or (InCombatLockdown and InCombatLockdown())) and " [combat]" or ""
+    log[#log + 1] = stamp .. fight .. " " .. tostring(line)
+    while #log > DEBUG_LOG_MAX do table.remove(log, 1) end
+end
+
 local function ErrorHandler(err)
     -- a secret value in an error message would throw again on tostring
     if issecretvalue and issecretvalue(err) then err = "<secret value>" end

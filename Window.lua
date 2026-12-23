@@ -41,19 +41,26 @@ local CITY_OPTIONS = {
     { value = true,  text = L["Not in major cities"] },
 }
 local function NormalizeCity(v) return v == true end
+-- fourth layer, castable-on-others buffs only (cfg.tankOnly, see
+-- ns.TankOnly): with a tank in the group, only the tank gets it
+local TANK_OPTIONS = {
+    { value = false,      text = L["Everyone"] },
+    { value = "instance", text = L["Only the tank in instances (everyone outside)"] },
+    { value = "always",   text = L["Only the tank, everywhere"] },
+}
+local TANK_TAG = { instance = "tk", always = "tk!" }
 -- the city rule joins the where tag ("(rng nc)") - the button has no room
 -- for a second bracket
 local CITY_TAG = "nc"
-local function CombatButtonText(combat, where, noCity)
+local function AddTag(suffix, tag)
+    if suffix == "" then return " |cff9ecbff(" .. tag .. ")|r" end
+    return (suffix:gsub("%)|r$", " " .. tag .. ")|r"))
+end
+local function CombatButtonText(combat, where, noCity, tank)
     local label = COMBAT_LABEL[combat] or COMBAT_LABEL.always
     local suffix = WHERE_SUFFIX[NormalizeWhere(where)]
-    if noCity then
-        if suffix == "" then
-            suffix = " |cff9ecbff(" .. CITY_TAG .. ")|r"
-        else
-            suffix = suffix:gsub("%)|r$", " " .. CITY_TAG .. ")|r")
-        end
-    end
+    if noCity then suffix = AddTag(suffix, CITY_TAG) end
+    if tank and TANK_TAG[tank] then suffix = AddTag(suffix, TANK_TAG[tank]) end
     return label .. suffix
 end
 local GROW_ORDER = { "RIGHT", "LEFT", "UP", "DOWN" }
@@ -112,12 +119,17 @@ local function ShowBounceMenu(anchor, get, set)
     ShowPickerMenu(anchor, { { options = BOUNCE_OPTIONS, get = get, set = set } })
 end
 
-local function ShowCombatMenu(anchor, getWhen, setWhen, getWhere, setWhere, getCity, setCity)
-    ShowPickerMenu(anchor, {
+-- getTank/setTank only for a single castable-on-others row
+local function ShowCombatMenu(anchor, getWhen, setWhen, getWhere, setWhere, getCity, setCity, getTank, setTank)
+    local sections = {
         { title = L["Check when"], options = COMBAT_OPTIONS, get = getWhen, set = setWhen },
         { title = L["Check where"], options = WHERE_OPTIONS, get = getWhere, set = setWhere },
         { title = L["Major cities"], options = CITY_OPTIONS, get = getCity, set = setCity },
-    })
+    }
+    if getTank then
+        sections[#sections + 1] = { title = L["Group roles"], options = TANK_OPTIONS, get = getTank, set = setTank }
+    end
+    ShowPickerMenu(anchor, sections)
 end
 
 local function DurationHint(entry)
@@ -262,10 +274,18 @@ local function CreateRow(index)
             function() return NormalizeWhere(ns.GetEntryConfig(row.entry.key).where) end,
             function(v) ns.GetEntryConfig(row.entry.key).where = v end,
             function() return NormalizeCity(ns.GetEntryConfig(row.entry.key).noCity) end,
-            function(v) ns.GetEntryConfig(row.entry.key).noCity = v or nil end)
+            function(v) ns.GetEntryConfig(row.entry.key).noCity = v or nil end,
+            row.entry.others and function() return ns.TankOnly(row.entry, ns.GetEntryConfig(row.entry.key)) end,
+            row.entry.others and function(v) ns.GetEntryConfig(row.entry.key).tankOnly = v end)
     end)
     AddTip(row.combat, L["Check when & where"],
         L["When: always, only in combat, or only out of combat. Where: everywhere, only inside instances, or in-range-only in the open world (incoming buffs: the caster must be near - or, inside an instance, at least in it with you; group bars: the member; your own buffs on yourself always count). Major cities: 'not in major cities' (nc) also keeps it quiet while you stand in a capital, on top of the other rules."])
+    row.combat:HookScript("OnEnter", function()
+        if row.entry and row.entry.others then
+            GameTooltip:AddLine(L["Group roles: once someone in your group has the Tank role (group finder or party right-click menu), only the tank gets this buff (tk = in instances, tk! = everywhere). No tank in the group: everyone."], 1, 1, 1, true)
+            GameTooltip:Show()
+        end
+    end)
 
     row.warn = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
     row.warn:SetSize(34, 20)
@@ -546,7 +566,7 @@ local function FillRow(row, entry, isForeign)
     row.text:SetText(text)
     row.track:SetChecked(ns.IsTracked(entry, cfg))
     row.bounce:SetText(BOUNCE_LABEL[NormalizeBounce(cfg.bounce)])
-    row.combat:SetText(CombatButtonText(cfg.combat, cfg.where, cfg.noCity))
+    row.combat:SetText(CombatButtonText(cfg.combat, cfg.where, cfg.noCity, ns.TankOnly(entry, cfg)))
     UpdateWarnBox(row.warn, entry, cfg)
     if row.warnOK then row.warnOK:Hide() end -- recycled row: nothing pending
     -- toggles without a duration can never "expire" - grey the field out
@@ -1330,6 +1350,7 @@ function ns.ShowTargetClassMenu(entry)
         info.text = format(L["Buff %s on:"], entry.primaryName)
         UIDropDownMenu_AddButton(info)
 
+
         for _, token in ipairs(ns.CLASS_ORDER) do
             info = UIDropDownMenu_CreateInfo()
             local cc = RAID_CLASS_COLORS and RAID_CLASS_COLORS[token]
@@ -1430,7 +1451,11 @@ local function PrintErrors(clear)
 end
 
 -- /unbuffed adebug: what the client lets us read of my buffs right now,
--- and what the tracker makes of it (Forever aura secrecy diagnostics)
+-- and what the tracker makes of it (Forever aura secrecy diagnostics).
+-- The report goes to the diagnostics log (ns.DebugLog), the chat only
+-- gets one line - a full report per call flooded it.
+local function out(line) ns.DebugLog(line) end
+
 local function PrintAuraDebug(unit)
     unit = (unit and unit ~= "") and unit or "player"
     if unit ~= "player" and not unit:find("^party[1-4]$") then
@@ -1441,16 +1466,17 @@ local function PrintAuraDebug(unit)
         print("Unbuffed: " .. unit .. " does not exist")
         return
     end
+    print("Unbuffed: aura report for " .. unit .. " written to the log - /reload saves it to disk.")
     local lines, total, complete = ns.api.DescribeBuffs(unit)
-    print(format("Unbuffed aura scan %s (%s): aurasSecret=%s readable=%d instances=%s complete=%s",
+    out(format("Unbuffed aura scan %s (%s): aurasSecret=%s readable=%d instances=%s complete=%s",
         unit, tostring(ns.api.UnitNameSafe(unit)), tostring(ns.api.AurasSecret()), #lines,
         tostring(total or "n/a"), tostring(complete)))
-    for _, l in ipairs(lines) do print("  read: " .. l) end
+    for _, l in ipairs(lines) do out("  read: " .. l) end
     if unit ~= "player" then
         -- the gates ComputeGroupVisible / the "in range" rule apply
         local okR, inRange, checked = pcall(UnitInRange, unit)
         local okD, distSq, dChecked = pcall(UnitDistanceSquared or error, unit)
-        print(format("  gates: connected=%s dead=%s visible=%s samePhase=%s nearby=%s inMyInstance=%s",
+        out(format("  gates: connected=%s dead=%s visible=%s samePhase=%s nearby=%s inMyInstance=%s",
             tostring(UnitIsConnected(unit)), tostring(UnitIsDeadOrGhost(unit)),
             tostring(UnitIsVisible and UnitIsVisible(unit)), tostring(ns.api.UnitSamePhase(unit)),
             tostring(ns.api.UnitNearby(unit)), tostring(ns.api.UnitInMyInstance(unit))))
@@ -1461,38 +1487,44 @@ local function PrintAuraDebug(unit)
             if not ok then return "n/a" end
             return ns.api.IsSecret(v) and "SECRET" or tostring(v)
         end
-        print(format("  map: mine %s, theirs %s, instance %s", show(okM1, myMap), show(okM2, theirMap),
+        out(format("  map: mine %s, theirs %s, instance %s", show(okM1, myMap), show(okM2, theirMap),
             tostring(IsInInstance and IsInInstance() or false)))
-        print(format("  range: UnitInRange %s, UnitDistanceSquared %s",
+        out(format("  range: UnitInRange %s, UnitDistanceSquared %s",
             okR and ((ns.api.IsSecret(inRange) or ns.api.IsSecret(checked)) and "SECRET"
                 or (tostring(inRange) .. "/" .. tostring(checked))) or "n/a",
             okD and ((ns.api.IsSecret(distSq) or ns.api.IsSecret(dChecked)) and "SECRET"
                 or format("%s yd/%s", type(distSq) == "number" and format("%.0f", math.sqrt(distSq)) or "?",
                     tostring(dChecked))) or "n/a"))
         local near, source, yards = ns.api.UnitRange(unit)
-        print(format("  range verdict: %s via %s%s", near and "near" or "far", source,
+        out(format("  range verdict: %s via %s%s", near and "near" or "far", source,
             yards and (yards == math.huge and " (other continent/instance)" or format(" (%.0f yd)", yards)) or ""))
         local i = tonumber(unit:match("%d"))
         local member = ns.ComputeGroupVisible(GetTime())[i]
         if not member then
-            print("  bar: NONE (no data for this member right now)")
+            out("  bar: NONE (no data for this member right now)")
         else
             local names = {}
             for _, v in ipairs(member.list) do names[#names + 1] = v.entry.primaryName .. "=" .. v.state end
-            print("  bar: " .. (#names > 0 and table.concat(names, ", ") or "nothing missing"))
+            out("  bar: " .. (#names > 0 and table.concat(names, ", ") or "nothing missing"))
         end
     end
     local auras, frozen = ns.ScanUnitAuras(unit, GetTime())
     if not auras then
-        print("  tracker: UNKNOWN (never readable since login)")
+        out("  tracker: UNKNOWN (never readable since login)")
         return
     end
     for name, a in pairs(auras) do
-        print(format("  tracker: %s - %s%s", name,
+        out(format("  tracker: %s - %s%s", name,
             a.remaining and format("%.0fs left", a.remaining) or "no timer",
             a.instanceID and "" or " (not pinned to an instance)"))
     end
-    print("  tracker frozen=" .. tostring(frozen))
+    out("  tracker frozen=" .. tostring(frozen))
+    if unit == "player" then
+        for _, l in ipairs(ns.ExplainOwnEntries(GetTime())) do out("  " .. l) end
+        if ns.DescribeIcons then
+            for _, l in ipairs(ns.DescribeIcons()) do out("  " .. l) end
+        end
+    end
 end
 
 ns.OnLogin(function()
@@ -1533,7 +1565,11 @@ ns.OnLogin(function()
             -- Forever diagnostics: which of my cast events ns.NoteOwnCast
             -- counts or ignores while the client hides auras in combat
             ns.db.castDebug = not ns.db.castDebug or nil
-            print("Unbuffed: cast debug " .. (ns.db.castDebug and "ON" or "OFF"))
+            print("Unbuffed: cast debug " .. (ns.db.castDebug and "ON" or "OFF")
+                .. (ns.db.castDebug and " - written to the log, /reload saves it to disk" or ""))
+        elseif msg == "log clear" then
+            UnbuffedDB.debugLog = nil
+            print("Unbuffed: debug log cleared.")
         else
             ToggleWindow()
         end

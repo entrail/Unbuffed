@@ -76,6 +76,19 @@ else
     end
 end
 
+-- clickable chat link of a spell, nil when the client cannot build one.
+-- The link text is in MY language, but its tooltip opens in the reader's
+-- own client language - the reason the party ask links its buffs.
+-- GetSpellLink exists on Era 1.15 / TBC 2.5; Forever only has C_Spell.
+function api.GetSpellLink(spellID)
+    if not spellID then return nil end
+    local f = GetSpellLink or (C_Spell and C_Spell.GetSpellLink)
+    if not f then return nil end
+    local ok, link = pcall(f, spellID)
+    if not ok or api.IsSecret(link) or type(link) ~= "string" or link == "" then return nil end
+    return link
+end
+
 ------------------------------------------------------------------------
 -- spellbook
 ------------------------------------------------------------------------
@@ -285,6 +298,12 @@ else
         end
         local source = aura.sourceUnit
         if not IsSecret(source) and type(source) == "string" then rec.sourceUnit = source end
+        if not rec.sourceUnit then
+            -- caster token hidden: the client's own "cast by me" flag still
+            -- tells my buffs apart (blessing pool: which one did I give?)
+            local fromMe = aura.isFromPlayerOrPlayerPet
+            if not IsSecret(fromMe) and fromMe == true then rec.sourceUnit = "player" end
+        end
         return rec
     end
 
@@ -448,6 +467,46 @@ end
 
 function api.UnitNearby(unit)
     return (api.UnitRange(unit))
+end
+
+-- api.UnitRole(unit) -> "TANK" / "HEALER" / "DAMAGER", nil = none / unknown.
+-- Set by the group finder's role pick or the party right-click menu.
+function api.UnitRole(unit)
+    if not UnitGroupRolesAssigned or IsSecret(unit) then return nil end
+    local ok, role = pcall(UnitGroupRolesAssigned, unit)
+    if not ok or IsSecret(role) or type(role) ~= "string" or role == "NONE" or role == "" then
+        return nil
+    end
+    return role
+end
+
+-- api.SpellInRange(spellID, unit) -> true / false, nil = cannot tell.
+-- The action bar's own range check: C_Spell.IsSpellInRange (Forever; also
+-- on newer Era builds) by id, else the legacy global by name (1 / 0 / nil;
+-- the name covers every rank of a spell I know).
+function api.SpellInRange(spellID, unit)
+    if not spellID or IsSecret(unit) then return nil end
+    local f = C_Spell and C_Spell.IsSpellInRange
+    if f then
+        local ok, r = pcall(f, spellID, unit)
+        if ok and r ~= nil and not IsSecret(r) then return r and true or false end
+    end
+    if IsSpellInRange then
+        local name = api.GetSpellName(spellID)
+        if name and not IsSecret(name) then
+            local ok, r = pcall(IsSpellInRange, name, unit)
+            if ok and r ~= nil and not IsSecret(r) then return r == 1 or r == true end
+        end
+    end
+    return nil
+end
+
+-- out of reach for a buff cast: the spell's own range, else the 40 yd
+-- unit range; anything unknown counts as in range (no false red)
+function api.OutOfCastRange(spellID, unit)
+    local r = api.SpellInRange(spellID, unit)
+    if r == nil then r = api.UnitRange(unit) end
+    return r == false
 end
 
 -- same phase = in my instance (party frame swirl icon); fails open

@@ -70,6 +70,9 @@ test("forever: boots without the classic globals and detects the flavor", functi
     assertEqual(b.env.UnitBuff, nil, "UnitBuff is gone on this client")
     assertEqual(b.ns.api.GetSpellName(1126), "Mark of the Wild", "name via C_Spell")
     assertEqual(b.ns.api.GetSpellTexture(467), "tex:467", "icon via C_Spell")
+    assertEqual(b.env.GetSpellLink, nil, "GetSpellLink is gone on this client")
+    assertEqual(b.ns.api.GetSpellLink(1126), "|cff71d5ff|Hspell:1126:0|h[Mark of the Wild]|h|r",
+        "link via C_Spell")
 end)
 
 test("era: the adapter keeps using the classic globals", function()

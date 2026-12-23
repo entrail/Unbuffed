@@ -34,6 +34,10 @@ It watches in three directions:
 - **One blessing per paladin**: with two paladins in the party you see at
   most two missing blessings, chosen by **your priority order** — and a
   blessing you didn't ask for still counts as that paladin being spent.
+  As a paladin it works the same way round: a party member (or you)
+  carrying *any* blessing of yours is done — Wisdom on the mage satisfies
+  your priority-1 Kings — and an unblessed member only shows your top
+  blessing for them, not all of them.
 - **Dampen vs Amplify Magic** are exclusive on a target; Unbuffed lets
   you track exactly one.
 - **Level-aware**: a level-5 paladin is never nagged about Blessing of
