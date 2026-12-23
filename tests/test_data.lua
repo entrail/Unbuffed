@@ -104,3 +104,13 @@ test("BuffRanks: every buff others cast has a rank chain on every flavor", funct
         end
     end
 end)
+
+test("every buff others can cast has an English name for the party ask", function()
+    local b = T.boot()
+    for class, lines in pairs(b.ns.BUFF_LINES) do
+        assertTrue(b.ns.ENGLISH_CLASS_NAMES[class], class)
+        for _, line in ipairs(lines) do
+            if line.others then assertTrue(b.ns.ENGLISH_BUFF_NAMES[line.id], "name for " .. line.id) end
+        end
+    end
+end)

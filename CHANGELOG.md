@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.10.1 (2026-12-23)
+
+- Fixed: clicking an incoming-buff icon to ask your party for the buff did
+  not post a message since 1.10.0. The ask uses plain buff names again:
+  WoW Forever turns spell links in chat into plain text anyway.
+- The party ask is now always in English, whatever your client language:
+  buff names, {class} and {time}. Your own message text around them stays
+  as you wrote it.
+
 ## v1.10.0 (2026-12-23)
 
 - In a raid the party bars are switched off for now: no missing buffs are

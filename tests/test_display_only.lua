@@ -259,3 +259,113 @@ test("display only: a secret send target falls back to the target / self-cast th
     b.m.state.unitAlias = { mouseover = "party2" }
     assertTrue(b.ns.ImplicitCastTarget() == nil, "no target but member under the mouse: ambiguous")
 end)
+
+-- 1.10.0 put spell links into the ask and the game did not deliver it
+test("forever: clicking an incoming-buff icon asks in plain text, no link", function()
+    local b = T.boot(function(m)
+        m.UseForeverAPI()
+        m.state.class = "PALADIN"
+        m.state.spellNames = { [1126] = "Mark of the Wild" }
+        m.state.party = { "DRUID" }
+    end)
+    b.ns.GetEntryConfig(1126).track = true
+    b.ns.RefreshTracker()
+    local clicked
+    for _, s in ipairs(slots(b)) do
+        if s:IsShown() and s.foreign and s.entryKey == 1126 then
+            clicked = true
+            s.__scripts.OnMouseDown(s, "LeftButton")
+        end
+    end
+    assertTrue(clicked, "the incoming buff has an icon")
+    assertEqual(#b.m.__chat, 1, "one ask")
+    assertEqual(b.m.__chat[1].channel, "PARTY")
+    assertTrue(b.m.__chat[1].msg:find("Mark of the Wild", 1, true), "names the buff")
+    assertEqual(b.m.__chat[1].msg:find("|", 1, true), nil, "no escape codes in the message")
+end)
+
+test("linktest: solo icon walks the link variants and reports each echo", function()
+    for _, forever in ipairs({ true, false }) do
+        local said, timers = {}, {}
+        local b = paladin(forever, function(m)
+            m.state.spellNames = { [1243] = "Power Word: Fortitude", [465] = "Devotion Aura" }
+            m.print = function(s) said[#said + 1] = s end
+            m.UnitGUID = function() return "Player-1-ME" end
+            m.C_Timer.After = function(_, fn) timers[#timers + 1] = fn end
+            if forever then
+                m.C_SpellBook.GetSpellBookItemLink = function() return "|cff71d5ff|Hspell:465:0|h[Devotion Aura]|h|r" end
+            else
+                m.GetSpellLink = function(id) return "|cff71d5ff|Hspell:" .. id .. ":0|h[X (Rank 1)]|h|r" end
+            end
+        end)
+        b.m.SlashCmdList["UNBUFFED"]("linktest")
+        local icon
+        for _, f in ipairs(b.m.__frames) do
+            if f.__events and f.__events.CHAT_MSG_SAY then icon = f end
+        end
+        assertTrue(icon, "test icon exists")
+        local function click(button) icon.__scripts.OnMouseDown(icon, button or "LeftButton") end
+        local function echo(text, guid)
+            icon.__scripts.OnEvent(icon, "CHAT_MSG_SAY", text, "Me", "", "", "", "", 0, 0, "", 0, 1,
+                guid or "Player-1-ME")
+        end
+        local function lastHas(s) return said[#said]:find(s, 1, true) end
+
+        for i = 1, 5 do
+            click()
+            local sent = b.m.__chat[i]
+            assertEqual(sent.channel, "SAY", "solo -> say")
+            assertTrue(sent.msg:find("|Hspell:", 1, true), "variant " .. i .. " carries a link")
+            echo("hello", "Player-1-OTHER")
+            assertFalse(lastHas("LINK OK") or lastHas("STRIPPED"), "someone else's chat is ignored")
+            echo(i % 2 == 1 and sent.msg or "just text")
+            assertTrue(lastHas(i % 2 == 1 and "LINK OK" or "STRIPPED"), "echo judged")
+            assertTrue(lastHas(i .. "/5"), "names the variant")
+        end
+        assertEqual(b.m.__chat[4].msg, "Unbuffed test: |cff71d5ff|Hspell:1243|h[Power Word: Fortitude]|h|r")
+        assertEqual(b.m.__chat[5].msg:sub(1, 1), "|", "bare link")
+        local n = #said
+        timers[1]()
+        assertEqual(#said, n, "no late failure after an echo")
+        echo("look: |Hspell:1|h[x]|h")
+        assertTrue(lastHas("||Hspell:1||h"), "hand-typed link shown raw")
+
+        click("RightButton")
+        assertEqual(b.m.__chat[6].msg, "Unbuffed test: Power Word: Fortitude", "plain text")
+        timers[6]()
+        assertTrue(lastHas("NOT DELIVERED"), "no echo is reported")
+
+        local typed
+        b.m.IsControlKeyDown = function() return true end
+        b.m.ChatFrame_OpenChat = function(text) typed = text end
+        click()
+        assertEqual(#b.m.__chat, 6, "ctrl-click sends nothing itself")
+        assertTrue(typed:find("^/s .*|Hspell:"), "link waits in the chat box")
+        assertEqual(b.env.UnbuffedDB and b.env.UnbuffedDB.errorLog, nil, "no Lua errors")
+    end
+end)
+
+test("the party ask is English on a German client, any rank, both APIs", function()
+    for _, forever in ipairs({ true, false }) do
+        local b = T.boot(function(m)
+            if forever then m.UseForeverAPI() end
+            m.state.class = "PALADIN"
+            m.state.spellNames = { [1243] = "Machtwort: Seelenstärke", [10938] = "Machtwort: Seelenstärke",
+                [21562] = "Gebet der Seelenstärke", [21564] = "Gebet der Seelenstärke" }
+            m.state.party = { "PRIEST" }
+            m.LOCALIZED_CLASS_NAMES_MALE = { PRIEST = "Priester" }
+        end)
+        local fort
+        for _, e in ipairs(b.ns.foreignEntries) do if e.key == 1243 then fort = e end end
+        assertEqual(b.ns.AskBuffName(fort, 1243), "Power Word: Fortitude")
+        assertEqual(b.ns.AskBuffName(fort, 10938), "Power Word: Fortitude", "higher rank")
+        assertEqual(b.ns.AskBuffName(fort, 21564), "Prayer of Fortitude", "group version, higher rank")
+        b.ns.GetEntryConfig(1243).track = true
+        b.ns.RefreshTracker()
+        b.ns.db.askMessage = "{buff} ({class})"
+        for _, s in ipairs(slots(b)) do
+            if s:IsShown() and s.entryKey == 1243 then s.__scripts.OnMouseDown(s, "LeftButton") end
+        end
+        assertEqual(b.m.__chat[1] and b.m.__chat[1].msg, "Power Word: Fortitude (Priest)", "as sent")
+    end
+end)

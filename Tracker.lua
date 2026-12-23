@@ -755,14 +755,27 @@ function ns.AskLinkSpellID(entry, spellID)
     return spellID
 end
 
--- -> names (plain, my locale), links (spell link per name; the plain name
+-- English name of a buff for the party ask. spellID may be any rank: ranks
+-- share their name, so the entry's line with the same (client) name is the
+-- one meant - Arcane Brilliance stays apart from Arcane Intellect.
+function ns.AskBuffName(entry, spellID)
+    local en = ns.ENGLISH_BUFF_NAMES
+    if en[spellID] then return en[spellID] end
+    local name = GetSpellName(spellID)
+    for _, line in ipairs(entry.lines or {}) do
+        if en[line.id] and name and GetSpellName(line.id) == name then return en[line.id] end
+    end
+    return en[entry.key] or name or entry.primaryName
+end
+
+-- -> names (plain, English), links (spell link per name; the plain name
 -- where the client gives no link) - same length, same order
 function ns.CollectMissingForProvider(provider, now, state)
     local names, links = {}, {}
     for _, v in ipairs(ns.ComputeVisible(now or GetTime())) do
         if v.foreign and v.entry.provider == provider
             and (not state or v.state == state) then
-            local name = GetSpellName(v.spellID) or v.entry.primaryName
+            local name = ns.AskBuffName(v.entry, v.spellID)
             names[#names + 1] = name
             links[#links + 1] = ns.api.GetSpellLink(ns.AskLinkSpellID(v.entry, v.spellID)) or name
         end
@@ -770,17 +783,17 @@ function ns.CollectMissingForProvider(provider, now, state)
     return names, links
 end
 
--- chat-friendly time for the {time} tag ("2m 30s"); units go through L so
--- locales can rename them
+-- chat-friendly time for the {time} tag ("2m 30s"), English like the
+-- rest of the ask
 local function AskTime(sec)
     sec = math.max(0, math.floor((sec or 0) + 0.5))
     local m, s = math.floor(sec / 60), sec % 60
     if m > 0 and s > 0 then
-        return string.format(ns.L["%dm"], m) .. " " .. string.format(ns.L["%ds"], s)
+        return string.format("%dm %ds", m, s)
     elseif m > 0 then
-        return string.format(ns.L["%dm"], m)
+        return string.format("%dm", m)
     end
-    return string.format(ns.L["%ds"], s)
+    return string.format("%ds", s)
 end
 
 -- state "expiring" picks the still-up template; remaining (seconds, from
@@ -791,8 +804,7 @@ function ns.BuildAskMessage(entry, buffName, state, remaining)
     if not template or template == "" then
         template = expiring and ns.DEFAULT_ASK_EXPIRING or ns.DEFAULT_ASK
     end
-    local cname = (LOCALIZED_CLASS_NAMES_MALE and LOCALIZED_CLASS_NAMES_MALE[entry.provider])
-        or entry.provider or ""
+    local cname = ns.ENGLISH_CLASS_NAMES[entry.provider] or entry.provider or ""
     local buffRepl = buffName:gsub("%%", "%%%%") -- literal in a gsub replacement
     local msg = template:gsub("{buff}", buffRepl):gsub("{spell}", buffRepl):gsub("{class}", cname)
     if msg:find("{time}", 1, true) then

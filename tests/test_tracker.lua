@@ -997,17 +997,17 @@ test("ask message: tags resolve, {player} prefers the non-buffer", function()
     -- no blessings on me -> first paladin
     b.ns.db.askMessage = "Hey {player}, {buff} please! ({class})"
     local msg = b.ns.BuildAskMessage(kings, "Blessing of Kings")
-    assertEqual(msg, "Hey Party1, Blessing of Kings please! (PALADIN)", "first paladin, tags filled")
+    assertEqual(msg, "Hey Party1, Blessing of Kings please! (Paladin)", "first paladin, tags filled")
 
     -- party1 already blessed me (any pool buff counts) -> ask party2
     b.m.state.buffs = { { name = "Blessing of Wisdom", duration = 300, expirationTime = b.m.state.now + 200, source = "party1" } }
     msg = b.ns.BuildAskMessage(kings, "Blessing of Kings")
-    assertEqual(msg, "Hey Party2, Blessing of Kings please! (PALADIN)", "non-buffer preferred")
+    assertEqual(msg, "Hey Party2, Blessing of Kings please! (Paladin)", "non-buffer preferred")
 
     -- unattributable source -> fallback to first
     b.m.state.buffs[1].source = nil
     msg = b.ns.BuildAskMessage(kings, "Blessing of Kings")
-    assertEqual(msg, "Hey Party1, Blessing of Kings please! (PALADIN)", "source nil -> first")
+    assertEqual(msg, "Hey Party1, Blessing of Kings please! (Paladin)", "source nil -> first")
 
     -- empty/unset template -> default with {buff} and {player} filled
     b.ns.db.askMessage = nil

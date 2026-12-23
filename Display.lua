@@ -11,6 +11,14 @@ local container, overlay
 local icons, iconCount = {}, 0
 local lastAsk = 0 -- throttle for the party-chat rebuff request
 
+-- Spell links in the party ask (1.10.0) are OFF: with a link in the text
+-- the ask no longer reached the chat (user report 2026-12-23; the same
+-- symptom is reported for WoW Forever on the Blizzard forums, topic
+-- 2418159: the link prints fine locally, SendChatMessage does not deliver
+-- it). Do not switch back on without seeing a linked ask arrive in game -
+-- the test mock accepts any text.
+local ASK_WITH_LINKS = false
+
 local BOUNCE_FACTOR = 0.35 -- bounce height relative to icon size
 
 local function Stride()
@@ -154,9 +162,10 @@ local function HandleIconClick(slot, button)
     local state = slot.buffState == "expiring" and "expiring" or "missing"
     local names, links = ns.CollectMissingForProvider(entry.provider, nil, state)
     if #names == 0 then
-        names = { slot.buffName }
+        names = { ns.AskBuffName(entry, slot.spellID) }
         links = { ns.api.GetSpellLink(ns.AskLinkSpellID(entry, slot.spellID)) or slot.buffName }
     end
+    if not ASK_WITH_LINKS then links = nil end -- BuildAskText: plain names
     SendChatMessage(ns.BuildAskText(entry, names, links, state, slot.remaining), "PARTY")
 end
 

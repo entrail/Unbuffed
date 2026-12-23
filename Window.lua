@@ -1,4 +1,4 @@
-local _, ns = ...
+local ADDON_NAME, ns = ...
 local L = ns.L
 local format = string.format
 
@@ -1527,6 +1527,155 @@ local function PrintAuraDebug(unit)
     end
 end
 
+-- /unbuffed linktest: which spell links survive a chat message? A test icon
+-- (works solo) that sends on click - /p in a group, else /s - and reports
+-- what comes back. Every left-click sends the NEXT way of writing the link,
+-- ctrl-left puts that one into the chat box instead (sent by hand with
+-- Enter), right-click sends plain text. While the icon is up, every chat
+-- line of mine that holds a link is shown raw too, so a link inserted from
+-- the spellbook can be compared with ours.
+local function LinkTestSpell() return ns.playerClass == "PRIEST" and 1126 or 1243 end
+local linkTest
+
+local function Raw(text) -- escape codes readable in chat, not rendered
+    if ns.api.IsSecret(text) then return "<secret>" end
+    return (tostring(text):gsub("|", "||"))
+end
+
+local function LinkTestReport(line)
+    print("|cff66ccffUnbuffed linktest:|r " .. line)
+    ns.DebugLog("linktest: " .. line)
+end
+
+-- the client's own spellbook link of one of my spells (what shift-click uses)
+local function OwnBookLink()
+    local names = ns.api.SpellbookNames()
+    local first
+    for name in pairs(names) do
+        if not first or name < first then first = name end
+    end
+    if not first then return nil end
+    if C_SpellBook and C_SpellBook.GetSpellBookItemLink then
+        return C_SpellBook.GetSpellBookItemLink(names[first],
+            Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0)
+    end
+    return GetSpellLink and (GetSpellLink(names[first], BOOKTYPE_SPELL or "spell"))
+end
+
+local function Handmade(data)
+    local id = LinkTestSpell()
+    return format("|cff71d5ff|Hspell:%s|h[%s]|h|r", format(data, id), ns.api.GetSpellName(id) or "?")
+end
+
+local LINK_VARIANTS = {
+    { "1/5 own spell, spellbook link", OwnBookLink },
+    { "2/5 other class, client link", function() return ns.api.GetSpellLink(LinkTestSpell()) end },
+    { "3/5 other class, no rank in the name", function() return Handmade("%d:0") end },
+    { "4/5 other class, no rank, short link", function() return Handmade("%d") end },
+    { "5/5 other class, client link, no text around it",
+        function() return ns.api.GetSpellLink(LinkTestSpell()) end, bare = true },
+}
+
+local function LinkTestSend(button)
+    local kind, text, prefix = "plain text", nil, "Unbuffed test: "
+    if button == "RightButton" then
+        text = ns.api.GetSpellName(LinkTestSpell())
+    else
+        linkTest.step = (linkTest.step or 0) % #LINK_VARIANTS + 1
+        local v = LINK_VARIANTS[linkTest.step]
+        kind, text = v[1], v[2]()
+        if v.bare then prefix = "" end
+    end
+    if not text or ns.api.IsSecret(text) then
+        LinkTestReport(kind .. ": the client returned no text")
+        return
+    end
+
+    local channel = IsInGroup() and "PARTY" or "SAY"
+    local try = { kind = kind }
+    linkTest.pending = try
+    if button ~= "RightButton" and IsControlKeyDown and IsControlKeyDown() then
+        -- no timeout: the echo is reported whenever the player presses Enter
+        try.kind = kind .. ", by hand"
+        local open = (ChatFrameUtil and ChatFrameUtil.OpenChat) or ChatFrame_OpenChat
+        if not open then LinkTestReport("cannot open the chat box"); return end
+        LinkTestReport(try.kind .. " - press Enter to send: " .. Raw(text))
+        open((channel == "PARTY" and "/p " or "/s ") .. prefix .. text)
+        return
+    end
+    LinkTestReport(format("%s via %s: %s", kind, channel, Raw(text)))
+    local ok, err = pcall(SendChatMessage, prefix .. text, channel)
+    if not ok then
+        linkTest.pending = nil
+        LinkTestReport("SendChatMessage ERROR: " .. Raw(err))
+        return
+    end
+    C_Timer.After(3, function()
+        if linkTest.pending ~= try then return end -- answered, or clicked again
+        linkTest.pending = nil
+        LinkTestReport("|cffff5555NOT DELIVERED|r - no echo within 3 s (" .. kind .. ")")
+    end)
+end
+
+local function LinkTestEvent(_, event, ...)
+    if not linkTest:IsShown() then return end
+    local try = linkTest.pending
+    if event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+        local addon, func = ...
+        if try and addon == ADDON_NAME then LinkTestReport(event .. ": " .. Raw(func)) end
+        return
+    elseif event == "UI_ERROR_MESSAGE" then
+        if try then LinkTestReport("client error: " .. Raw((select(2, ...)))) end
+        return
+    elseif event == "CHAT_MSG_SYSTEM" then
+        if try then LinkTestReport("system message: " .. Raw((...))) end
+        return
+    end
+    local text, guid = (...), (select(12, ...))
+    if not ns.api.IsSecret(guid) and guid ~= UnitGUID("player") then return end
+    local hidden = ns.api.IsSecret(text)
+    if not try then -- typed by the player: show what a working link looks like
+        if not hidden and text:find("|H", 1, true) then LinkTestReport("your own link, raw: " .. Raw(text)) end
+        return
+    end
+    linkTest.pending = nil
+    if hidden then
+        LinkTestReport("delivered, but the client hides the text")
+    elseif try.kind == "plain text" then
+        LinkTestReport("|cff55ff55delivered|r: " .. Raw(text))
+    elseif text:find("|Hspell:", 1, true) then
+        LinkTestReport(try.kind .. ": |cff55ff55LINK OK|r: " .. Raw(text))
+    else
+        LinkTestReport(try.kind .. ": |cffffcc00link STRIPPED|r: " .. Raw(text))
+    end
+end
+
+local function ToggleLinkTest()
+    if linkTest then
+        linkTest:SetShown(not linkTest:IsShown())
+    else
+        linkTest = CreateFrame("Frame", nil, UIParent)
+        linkTest:SetSize(56, 56)
+        linkTest:SetPoint("CENTER", UIParent, "CENTER", 0, 120)
+        linkTest:SetFrameStrata("DIALOG")
+        local tex = linkTest:CreateTexture(nil, "ARTWORK")
+        tex:SetAllPoints()
+        tex:SetTexture(ns.api.GetSpellTexture(LinkTestSpell()))
+        linkTest:EnableMouse(true)
+        -- OnMouseDown like the real icons: /s needs a real click outdoors
+        linkTest:SetScript("OnMouseDown", function(_, button) ns.Safecall(LinkTestSend, button) end)
+        linkTest:SetScript("OnEvent", function(...) ns.Safecall(LinkTestEvent, ...) end)
+        for _, e in ipairs({ "CHAT_MSG_SAY", "CHAT_MSG_PARTY", "CHAT_MSG_PARTY_LEADER",
+            "CHAT_MSG_SYSTEM", "UI_ERROR_MESSAGE", "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do
+            pcall(linkTest.RegisterEvent, linkTest, e)
+        end
+    end
+    linkTest.pending, linkTest.step = nil, 0
+    if linkTest:IsShown() then
+        LinkTestReport("left-click 5 times, one link variant each (wait for the result). Ctrl-left = next variant into the chat box, right-click = plain text. /unbuffed linktest hides the icon.")
+    end
+end
+
 ns.OnLogin(function()
     SLASH_UNBUFFED1 = "/unbuffed"
     SLASH_UNBUFFED2 = "/ubf"
@@ -1567,6 +1716,8 @@ ns.OnLogin(function()
             ns.db.castDebug = not ns.db.castDebug or nil
             print("Unbuffed: cast debug " .. (ns.db.castDebug and "ON" or "OFF")
                 .. (ns.db.castDebug and " - written to the log, /reload saves it to disk" or ""))
+        elseif msg == "linktest" then
+            ns.Safecall(ToggleLinkTest)
         elseif msg == "log clear" then
             UnbuffedDB.debugLog = nil
             print("Unbuffed: debug log cleared.")

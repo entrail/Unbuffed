@@ -226,6 +226,44 @@ ns.BUFF_LINES = {
     },
 }
 
+-- English names of every line others can cast on me (others = true), for the
+-- party ask: servers are multilingual, so the ask is always English, and the
+-- client only knows spell names in its own language. OUTGOING CHAT ONLY -
+-- never match anything against these.
+ns.ENGLISH_BUFF_NAMES = {
+    [1126] = "Mark of the Wild",
+    [21849] = "Gift of the Wild",
+    [467] = "Thorns",
+    [1459] = "Arcane Intellect",
+    [23028] = "Arcane Brilliance",
+    [604] = "Dampen Magic",
+    [1008] = "Amplify Magic",
+    [19740] = "Blessing of Might",
+    [25782] = "Greater Blessing of Might",
+    [19742] = "Blessing of Wisdom",
+    [25894] = "Greater Blessing of Wisdom",
+    [20217] = "Blessing of Kings",
+    [25898] = "Greater Blessing of Kings",
+    [1038] = "Blessing of Salvation",
+    [25895] = "Greater Blessing of Salvation",
+    [19977] = "Blessing of Light",
+    [25890] = "Greater Blessing of Light",
+    [20911] = "Blessing of Sanctuary",
+    [25899] = "Greater Blessing of Sanctuary",
+    [1243] = "Power Word: Fortitude",
+    [21562] = "Prayer of Fortitude",
+    [14752] = "Divine Spirit",
+    [27681] = "Prayer of Spirit",
+    [976] = "Shadow Protection",
+    [27683] = "Prayer of Shadow Protection",
+    [6346] = "Fear Ward",
+    [974] = "Earth Shield",
+}
+ns.ENGLISH_CLASS_NAMES = {
+    DRUID = "Druid", HUNTER = "Hunter", MAGE = "Mage", PALADIN = "Paladin", PRIEST = "Priest",
+    ROGUE = "Rogue", SHAMAN = "Shaman", WARLOCK = "Warlock", WARRIOR = "Warrior",
+}
+
 -- Lines every class can have, merged in front of the class's own lines by
 -- ns.BuildEntries (so the shared groups get the same config key for all).
 --
